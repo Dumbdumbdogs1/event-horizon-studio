@@ -1,24 +1,25 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script>window.EH_REPO = "Dumbdumbdogs1/event-horizon-studio";</script>
 <script>
 /* GitHub-only adapter for the Studio (no server).
-   Read:  data/studio.json from the repo (GitHub API, falls back to the Pages copy), polled every 2 min.
-   Write: edits are kept on this device as "pending"; "Send to team" opens a pre-filled GitHub issue.
-          A GitHub Action applies the issue to data/studio.json. Pending items clear themselves once
-          the repo shows them. */
+   Read:  data/studio.json from the repo (GitHub API, falls back to the Pages copy), polled every 2 min
+          (every 20 s for a few minutes after a save).
+   Write: edits are kept on this device as "pending", then sent automatically as a GitHub issue using a
+          save key (an issues-only token) that is locked with the team PIN (key.json, AES-GCM + PBKDF2).
+          A GitHub Action applies the issue to data/studio.json. Pending items clear once the repo shows them.
+          Without key.json it falls back to opening a pre-filled issue for the visitor to submit. */
 (function(){
   if (window.claude && window.claude.use) return;
-  var REPO = window.EH_REPO, KEY = "eh_studio_pending";
-  var API_URL = "https://api.github.com/repos/" + REPO + "/contents/data/studio.json";
-  var listeners = {}, remote = {}, loaded = false;
+  var REPO = window.EH_REPO, KEY = "eh_studio_pending", PINKEY = "eh_studio_pin";
+  var API = "https://api.github.com/repos/" + REPO;
+  var listeners = {}, remote = {}, loaded = false, saveKey = null, keyFile = null, sending = false, timer = null, fastUntil = 0, lastErr = "";
 
-  function pending(){ try { return JSON.parse(localStorage.getItem(KEY) || '{"docs":{},"outbox":[]}'); } catch(_){ return {docs:{}, outbox:[]}; } }
-  function savePending(p){ try { localStorage.setItem(KEY, JSON.stringify(p)); } catch(_){} bar(); }
+  function ls(k, v){ try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch(_){ return null; } }
+  function pending(){ try { var p = JSON.parse(ls(KEY) || "null"); if (p && p.docs) { p.outbox = p.outbox || []; p.sent = p.sent || {}; return p; } } catch(_){} return {docs:{}, outbox:[], sent:{}}; }
+  function savePending(p){ ls(KEY, JSON.stringify(p)); bar(); schedule(); }
 
   async function fetchRemote(){
-    var r, d;
-    try { r = await fetch(API_URL + "?t=" + Date.now(), {headers: {Accept: "application/vnd.github.raw+json"}, cache: "no-store"}); if (!r.ok) throw 0; d = await r.json(); }
-    catch(_){ r = await fetch("data/studio.json?t=" + Date.now(), {cache: "no-store"}); d = await r.json(); }
-    return d;
+    try { var r = await fetch(API + "/contents/data/studio.json?t=" + Date.now(), {headers: {Accept: "application/vnd.github.raw+json"}, cache: "no-store"}); if (!r.ok) throw 0; return await r.json(); }
+    catch(_){ var r2 = await fetch("data/studio.json?t=" + Date.now(), {cache: "no-store"}); return await r2.json(); }
   }
   function view(col){
     var out = Object.assign({}, remote[col] || {}), p = pending().docs;
@@ -32,23 +33,63 @@
   function prune(){   // drop pending items the repo already has
     var p = pending(), changed = false;
     for (var k in p.docs){ var s = k.split("/"), r = (remote[s[0]] || {})[s[1]], want = p.docs[k];
-      if ((want === null && !r) || (want && r && r.updated === want.updated)){ delete p.docs[k]; changed = true; } }
+      if ((want === null && !r) || (want && r && r.updated === want.updated)){ delete p.docs[k]; delete p.sent[k]; changed = true; } }
     var seen = {}; (remote.outbox || []).forEach(function(o){ seen[o.key] = 1; });
     var ob = p.outbox.filter(function(o){ return !seen[o.key]; }); if (ob.length !== p.outbox.length){ p.outbox = ob; changed = true; }
-    if (changed) savePending(p);
+    if (changed){ ls(KEY, JSON.stringify(p)); bar(); }
   }
   async function poll(){
     try { remote = await fetchRemote() || {}; loaded = true; prune(); for (var c in listeners) emit(c); }
-    catch(e){ for (var c2 in listeners) if (!loaded) emit(c2); }
-    setTimeout(poll, document.hidden ? 300000 : 120000);
+    catch(e){ if (!loaded){ loaded = true; for (var c2 in listeners) emit(c2); } }
+    setTimeout(poll, Date.now() < fastUntil ? 20000 : document.hidden ? 300000 : 120000);
+  }
+
+  /* ---- PIN-locked save key ---- */
+  function b64(s){ return Uint8Array.from(atob(s), function(c){ return c.charCodeAt(0); }); }
+  async function unlock(pin){
+    if (!keyFile) return false;
+    try {
+      var base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveKey"]);
+      var k = await crypto.subtle.deriveKey({name: "PBKDF2", salt: b64(keyFile.salt), iterations: keyFile.iter, hash: "SHA-256"}, base, {name: "AES-GCM", length: 256}, false, ["decrypt"]);
+      var pt = await crypto.subtle.decrypt({name: "AES-GCM", iv: b64(keyFile.iv)}, k, b64(keyFile.ct));
+      saveKey = new TextDecoder().decode(pt); ls(PINKEY, pin); bar(); schedule(); return true;
+    } catch(_){ return false; }
+  }
+  async function loadKey(){
+    try { var r = await fetch("key.json?t=" + Date.now(), {cache: "no-store"}); if (r.ok) keyFile = await r.json(); } catch(_){}
+    if (keyFile && ls(PINKEY)) await unlock(ls(PINKEY));
+    bar();
+  }
+
+  function who(){ return ls("studio_me") || ""; }
+  function schedule(){ clearTimeout(timer); if (saveKey) timer = setTimeout(autoSend, 6000); }
+  async function autoSend(){
+    if (sending || !saveKey) return;
+    var p = pending(), now = Date.now(), changes = [], keys = [];
+    for (var k in p.docs){ var sig = JSON.stringify(p.docs[k]), s = p.sent[k];
+      if (s && s.sig === sig && now - s.at < 600000) continue;          // already sent, waiting for the repo
+      var parts = k.split("/"); changes.push({collection: parts[0], id: parts[1], doc: p.docs[k]}); keys.push([k, sig]); }
+    var ob = p.outbox.filter(function(o){ return !o.sentAt || now - o.sentAt > 600000; });
+    if (!changes.length && !ob.length) return;
+    sending = true; bar();
+    var payload = {v: 1, by: who(), changes: changes, outbox: ob.map(function(o){ return {key: o.key, at: o.at, text: o.text, by: who()}; })};
+    var body = "<!-- studio-save -->\nSaved from the Event Horizon Studio" + (who() ? " by " + who() : "") + ".\n\n```json\n" + JSON.stringify(payload, null, 1) + "\n```\n";
+    try {
+      var r = await fetch(API + "/issues", {method: "POST", headers: {Authorization: "Bearer " + saveKey, Accept: "application/vnd.github+json", "Content-Type": "application/json"},
+        body: JSON.stringify({title: "Studio save: " + (changes.length + ob.length) + " change(s)" + (who() ? " by " + who() : ""), body: body})});
+      if (r.status === 401 || r.status === 403){ lastErr = "The save key has expired or was removed. Tell the design chat."; throw 0; }
+      if (!r.ok){ lastErr = "GitHub refused the save (" + r.status + "). Will retry."; throw 0; }
+      p = pending(); keys.forEach(function(x){ p.sent[x[0]] = {sig: x[1], at: now}; });
+      p.outbox.forEach(function(o){ if (ob.some(function(b){ return b.key === o.key; })) o.sentAt = now; });
+      ls(KEY, JSON.stringify(p)); lastErr = ""; fastUntil = Date.now() + 240000; setTimeout(poll, 25000);
+    } catch(e){ if (!lastErr) lastErr = "Couldn't reach GitHub. Will retry."; setTimeout(schedule, 30000); }
+    sending = false; bar();
   }
 
   var db = {
-    doc: function(path){ var key = path;
-      return {
-        set: async function(d){ var p = pending(); p.docs[key] = JSON.parse(JSON.stringify(d)); savePending(p); },
-        delete: async function(){ var p = pending(); p.docs[key] = null; savePending(p); }
-      }; },
+    doc: function(path){ return {
+      set: async function(d){ var p = pending(); p.docs[path] = JSON.parse(JSON.stringify(d)); savePending(p); },
+      delete: async function(){ var p = pending(); p.docs[path] = null; savePending(p); } }; },
     collection: function(c){ return { onSnapshot: function(cb){ listeners[c] = cb; if (loaded) emit(c); return function(){ delete listeners[c]; }; } }; }
   };
   var comments = {
@@ -57,41 +98,47 @@
     sendToClaude: async function(o){ var p = pending(); p.outbox.push({key: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: new Date().toISOString(), text: o.text}); savePending(p); }
   };
 
-  /* ---- "Send to team" bar ---- */
+  /* ---- status bar ---- */
   var el;
-  function who(){ try { return localStorage.getItem("studio_me") || ""; } catch(_){ return ""; } }
+  var BTN = "font:600 14px system-ui;padding:8px 14px;border:0;border-radius:7px;background:#a6e05a;color:#0a0d0c;cursor:pointer";
   function bar(){
     if (!document.body) return;
     if (!el){
       el = document.createElement("div");
-      el.setAttribute("style", "position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9999;display:none;align-items:center;gap:12px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 32px);background:#111614;color:#d6dfd9;border:1px solid #a6e05a;border-radius:10px;padding:10px 14px;font:14px/1.4 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.4)");
-      el.innerHTML = '<span data-t></span><button data-send style="font:600 14px system-ui;padding:8px 14px;border:0;border-radius:7px;background:#a6e05a;color:#0a0d0c;cursor:pointer">Send to team</button>';
-      el.querySelector("[data-send]").onclick = send;
+      el.setAttribute("style", "position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9999;display:none;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 32px);background:#111614;color:#d6dfd9;border:1px solid #a6e05a;border-radius:10px;padding:10px 14px;font:14px/1.4 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.4)");
+      el.innerHTML = '<span data-t></span>'
+        + '<form data-pin style="display:none;gap:8px;align-items:center"><input type="password" inputmode="numeric" maxlength="12" aria-label="Team PIN" placeholder="PIN" autocomplete="off" style="width:90px;font:600 16px ui-monospace,Consolas,monospace;letter-spacing:4px;text-align:center;padding:7px;border:1px solid #26322b;border-radius:7px;background:#0a0d0c;color:#d6dfd9"><button style="' + BTN + '">Unlock saving</button></form>'
+        + '<button data-send style="display:none;' + BTN + '">Send to team</button>';
+      el.querySelector("[data-pin]").onsubmit = async function(e){ e.preventDefault(); var i = el.querySelector("[data-pin] input");
+        if (!(await unlock(i.value.trim()))){ i.value = ""; el.querySelector("[data-t]").textContent = "Wrong PIN."; } };
+      el.querySelector("[data-send]").onclick = manualSend;
       document.body.appendChild(el);
     }
-    var p = pending(), n = Object.keys(p.docs).length + p.outbox.length;
-    el.style.display = n ? "flex" : "none";
-    el.querySelector("[data-t]").textContent = n + (n === 1 ? " change" : " changes") + " saved on this device only. Not shared yet.";
+    var p = pending(), n = Object.keys(p.docs).length + p.outbox.length, t = el.querySelector("[data-t]");
+    var showPin = keyFile && !saveKey, showSend = !keyFile;
+    el.style.display = n || (showPin && ls(KEY)) ? "flex" : "none";
+    el.querySelector("[data-pin]").style.display = showPin ? "flex" : "none";
+    el.querySelector("[data-send]").style.display = showSend && n ? "inline-block" : "none";
+    var c = n + (n === 1 ? " change" : " changes");
+    t.textContent = lastErr ? lastErr
+      : showPin ? c + " saved on this device only. Enter the team PIN to share them."
+      : showSend ? c + " saved on this device only. Not shared yet."
+      : sending ? "Saving " + c + "…"
+      : c + " sent. Live for everyone in about a minute.";
   }
-  async function send(){
+  async function manualSend(){   // fallback when the site has no save key
     var p = pending(), changes = [];
     for (var k in p.docs){ var s = k.split("/"); changes.push({collection: s[0], id: s[1], doc: p.docs[k]}); }
-    var payload = {v: 1, by: who(), changes: changes, outbox: p.outbox.map(function(o){ return Object.assign({by: who()}, o); })};
-    var json = JSON.stringify(payload, null, 1);
-    var title = "Studio save: " + (changes.length + payload.outbox.length) + " change(s)" + (who() ? " by " + who() : "");
-    var body = "<!-- studio-save -->\nSent from the Event Horizon Studio. Press **Submit** below; it is applied automatically within a minute or two.\n\n```json\n" + json + "\n```\n";
-    var base = "https://github.com/" + REPO + "/issues/new?title=" + encodeURIComponent(title) + "&body=";
-    if ((base + encodeURIComponent(body)).length < 7500){ window.open(base + encodeURIComponent(body), "_blank", "noopener"); }
-    else {
-      try { await navigator.clipboard.writeText(body); } catch(_){}
-      alert("Your changes are too big to fit in a link, so they were copied to your clipboard.\n\nOn the GitHub page that opens, click into the big box, press Ctrl+V to paste, then press Submit.");
-      window.open(base + encodeURIComponent("(paste here with Ctrl+V)"), "_blank", "noopener");
-    }
-    el.querySelector("[data-t]").textContent = "Press Submit on the GitHub page. This note clears once the save has been applied (a minute or two).";
-    setTimeout(poll, 90000);
+    var payload = {v: 1, by: who(), changes: changes, outbox: p.outbox.map(function(o){ return {key: o.key, at: o.at, text: o.text, by: who()}; })};
+    var body = "<!-- studio-save -->\nSent from the Event Horizon Studio. Press **Submit** below.\n\n```json\n" + JSON.stringify(payload, null, 1) + "\n```\n";
+    var url = "https://github.com/" + REPO + "/issues/new?title=" + encodeURIComponent("Studio save: " + (changes.length + payload.outbox.length) + " change(s)") + "&body=";
+    if ((url + encodeURIComponent(body)).length < 7500) window.open(url + encodeURIComponent(body), "_blank", "noopener");
+    else { try { await navigator.clipboard.writeText(body); } catch(_){} alert("Copied your changes. On the GitHub page, paste with Ctrl+V and press Submit."); window.open(url, "_blank", "noopener"); }
+    fastUntil = Date.now() + 300000; setTimeout(poll, 60000);
   }
+
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", bar) : bar();
-  poll();
+  loadKey(); poll();
   window.claude = { use: async function(n){ return n === "db" ? db : n === "comments" ? comments : null; } };
 })();
 </script>
