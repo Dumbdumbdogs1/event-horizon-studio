@@ -13,4 +13,8 @@ the player's skill tree, creature skills, new materials, upgrades, lore and the 
 - Saves from the owner and collaborators apply automatically. Anyone else's save waits until the
   owner adds the **approved** label to the issue.
 
+## Drawing
+Creature skills and ideas have a **Draw in Piskel** button. [Piskel](https://github.com/piskelapp/piskel)
+(Apache-2.0, see `piskel/LICENSE.txt`) is hosted in `piskel/`; drawings save into the entry (keep them small).
+
 Generated from the game project (`tools/studio_server/build_github.py`). Don't edit `index.html` by hand.

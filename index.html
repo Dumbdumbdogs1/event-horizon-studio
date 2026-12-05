@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script>window.EH_REPO = "Dumbdumbdogs1/event-horizon-studio";</script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script>window.EH_REPO = "Dumbdumbdogs1/event-horizon-studio"; window.EH_PISKEL = "piskel/index.html";</script>
 <script>
 /* GitHub-only adapter for the Studio (no server).
    Read:  data/studio.json from the repo (GitHub API, falls back to the Pages copy), polled every 2 min
@@ -71,6 +71,12 @@
       var parts = k.split("/"); changes.push({collection: parts[0], id: parts[1], doc: p.docs[k]}); keys.push([k, sig]); }
     var ob = p.outbox.filter(function(o){ return !o.sentAt || now - o.sentAt > 600000; });
     if (!changes.length && !ob.length) return;
+    // one GitHub issue holds ~65k characters: send what fits now, the rest on the next round
+    var size = 0, fit = [], fitKeys = [];
+    for (var ci = 0; ci < changes.length; ci++){ var cs = JSON.stringify(changes[ci]).length;
+      if (fit.length && size + cs > 52000) break; fit.push(changes[ci]); fitKeys.push(keys[ci]); size += cs; }
+    if (fit.length < changes.length){ ob = []; setTimeout(schedule, 20000); }
+    changes = fit; keys = fitKeys;
     sending = true; bar();
     var payload = {v: 1, by: who(), changes: changes, outbox: ob.map(function(o){ return {key: o.key, at: o.at, text: o.text, by: who()}; })};
     var body = "<!-- studio-save -->\nSaved from the Event Horizon Studio" + (who() ? " by " + who() : "") + ".\n\n```json\n" + JSON.stringify(payload, null, 1) + "\n```\n";
@@ -286,7 +292,7 @@ const SECTIONS = [
     fields:[["title","Title","text"],["when","When in the game","text"],["order","Order","number"],["text","The page","longer"]] },
   { key:"skills", tab:"Creature skills", one:"skill", intro:"Attacks and abilities for each creature. Describe how the player sees it coming, and how each build (offensive, transport, defensive) can beat it.",
     title: e => e.name || "Untitled skill", sub: e => e.creature || "", group: e => e.creature || "No creature yet",
-    fields:[["creature","Creature","select",CREATURES],["name","Skill name","text"],["type","Type","select",["Melee","Ranged","Charge","Area","Movement","Defence","Summon","Special"]],["damage","Damage (hearts)","number"],["cooldown","Cooldown (seconds)","number"],["range","Range (tiles)","number"],["speed","Projectile speed (px/s, if any)","number"],["knockback","Knockback (px/s)","number"],["telegraph","The tell: how the player sees it coming","long"],["counters","How each build beats it (offensive / transport / defensive / base kit)","long"],["notes","Anything else","long"]] },
+    fields:[["creature","Creature","select",CREATURES],["name","Skill name","text"],["type","Type","select",["Melee","Ranged","Charge","Area","Movement","Defence","Summon","Special"]],["damage","Damage (hearts)","number"],["cooldown","Cooldown (seconds)","number"],["range","Range (tiles)","number"],["speed","Projectile speed (px/s, if any)","number"],["knockback","Knockback (px/s)","number"],["telegraph","The tell: how the player sees it coming","long"],["counters","How each build beats it (offensive / transport / defensive / base kit)","long"],["sprite","Picture / animation (pixel art)","sprite"],["notes","Anything else","long"]] },
   { key:"materials", tab:"New materials", one:"material", intro:"New metals and organics for armour. Metals are visible (hearts + protection). Organics have a HIDDEN effect and cost the player only discovers by playing.",
     title: e => e.name || "Untitled material", sub: e => [e.kind, e.rarity, e.zone].filter(Boolean).join(" · "), group: e => e.kind || "Metal or organic?",
     fields:[["kind","Kind","select",["Metal","Organic"]],["name","Name","text"],["rarity","Rarity","select",["Common","Uncommon","Rare","Cursed"]],["zone","Zone","select",zoneOpts],["source","Where it's found / what drops it","text"],
@@ -301,7 +307,7 @@ const SECTIONS = [
     fields:[["type","Type","select",["Terminal screen","Wall writing","Alarm / announcement","Sign / label","Astronaut thought","Ending text","Credits","Other"]],["title","Title","text"],["where","Where it appears","text"],["text","The text","longer"]] },
   { key:"ideas", tab:"Idea board", one:"idea", intro:"Anything else: rooms, secrets, puzzles, music, art, story twists. Rough is fine.",
     title: e => e.title || "Untitled idea", sub: e => [e.category, e.priority].filter(Boolean).join(" · "), group: e => e.category || "Other",
-    fields:[["category","Category","select",["Level / room","Secret","Puzzle","Creature","Item / material","Music / sound","Art","Story","Other"]],["title","Title","text"],["priority","Priority","select",["Must have","Nice to have","Someday"]],["text","The idea","longer"]] },
+    fields:[["category","Category","select",["Level / room","Secret","Puzzle","Creature","Item / material","Music / sound","Art","Story","Other"]],["title","Title","text"],["priority","Priority","select",["Must have","Nice to have","Someday"]],["text","The idea","longer"],["sprite","Sketch (pixel art)","sprite"]] },
 ];
 
 /* ============ state + storage ============ */
@@ -497,6 +503,23 @@ function renderSection(sec){
       const f = document.createElement("div"); f.className = "f" + (type === "long" || type === "longer" ? " wide" : "");
       const fid = `f-${sec.key}-${key}`;
       const l = document.createElement("label"); l.htmlFor = fid; l.textContent = label.toUpperCase(); f.appendChild(l);
+      if (type === "sprite"){
+        f.className = "f wide";
+        const cur = () => ({...e, ...(data[sec.key][e.id] || {})});
+        const row = document.createElement("div"); row.style.cssText = "display:flex;gap:12px;align-items:center;flex-wrap:wrap";
+        const pv = document.createElement("div"); row.appendChild(pv);
+        const draw = document.createElement("button"); draw.className = "btn"; draw.id = fid; row.appendChild(draw);
+        const rm = document.createElement("button"); rm.className = "btn danger"; rm.textContent = "Remove drawing"; row.appendChild(rm);
+        const paint = () => { const c = cur(); pv.innerHTML = "";
+          if (c[key + "_png"]){ const im = new Image(); im.src = c[key + "_png"]; im.alt = label; im.style.cssText = "image-rendering:pixelated;height:" + Math.min(160, (c[key + "_h"] || 32) * 4) + "px;max-width:100%;background:repeating-conic-gradient(#8884 0 25%,#0000 0 50%) 0 0/16px 16px;border:1px solid var(--line);border-radius:6px"; pv.appendChild(im); }
+          else { pv.innerHTML = '<span class="note">No drawing yet.</span>'; }
+          draw.textContent = c[key] ? "Edit in Piskel" : "Draw in Piskel"; rm.style.display = c[key] ? "" : "none"; };
+        const put = (vals) => { const store = data[sec.key][e.id] || (data[sec.key][e.id] = sec.fixed ? {id:e.id} : {...e}); Object.assign(store, vals); queueSave(sec, e.id); paint(); };
+        draw.addEventListener("click", () => openPiskel(cur()[key], sec.title(cur()), r => put({[key]: r.ser, [key + "_png"]: r.png, [key + "_w"]: r.w, [key + "_h"]: r.h, [key + "_frames"]: r.frames})));
+        rm.addEventListener("click", () => { if (!rm.dataset.armed){ rm.dataset.armed = "1"; rm.textContent = "Click again to remove"; setTimeout(() => { if (rm.isConnected){ rm.textContent = "Remove drawing"; delete rm.dataset.armed; } }, 2500); return; }
+          delete rm.dataset.armed; rm.textContent = "Remove drawing"; put({[key]: "", [key + "_png"]: "", [key + "_w"]: "", [key + "_h"]: "", [key + "_frames"]: ""}); });
+        paint(); f.appendChild(row); grid.appendChild(f); continue;
+      }
       let inp;
       if (type === "readonly"){ inp = document.createElement("input"); inp.readOnly = true; }
       else if (type === "select"){ inp = document.createElement("select"); inp.appendChild(new Option("Choose…", "")); for (const o of opts) inp.appendChild(new Option(o, o)); }
@@ -537,7 +560,7 @@ function newEntry(sec){
 }
 function asText(sec, e){
   const lines = [`Studio · ${sec.tab}: ${sec.title(e)}${e.by ? " (by " + e.by + ")" : ""}`];
-  for (const [key, label] of sec.fields){ if (e[key] !== undefined && e[key] !== "") lines.push(`${label}: ${e[key]}`); }
+  for (const [key, label, type] of sec.fields){ if (e[key] !== undefined && e[key] !== "") lines.push(type === "sprite" ? `${label}: (pixel drawing, ${e[key + "_w"]}×${e[key + "_h"]}, ${e[key + "_frames"] || 1} frame(s); saved in the Studio)` : `${label}: ${e[key]}`); }
   return lines.join("\n");
 }
 async function setupSend(btn, note, textFn, anchorEl){
@@ -550,6 +573,45 @@ async function setupSend(btn, note, textFn, anchorEl){
     catch(e){ note.textContent = e && e.code === "rate_limited" ? "Slow down a moment, then try again." : "Couldn't send. Tell the design chat \"read my Studio\" instead."; }
     btn.disabled = false;
   });
+}
+
+/* ============ Piskel (pixel-art editor, hosted beside the page as piskel/) ============ */
+function blankPiskel(w, h){
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const layer = {name:"Layer 1", opacity:1, frameCount:1, chunks:[{layout:[[0]], base64PNG:c.toDataURL("image/png")}]};
+  return {modelVersion:2, piskel:{name:"Creature", description:"", fps:8, height:h, width:w, layers:[JSON.stringify(layer)]}};
+}
+function openPiskel(serialized, name, onSave){
+  if (!window.EH_PISKEL){ toast("Drawing works on the GitHub Studio"); return; }
+  const ov = document.createElement("div");
+  ov.style.cssText = "position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;background:#0a0d0c";
+  ov.innerHTML = '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#111614;border-bottom:1px solid #26322b;color:#d6dfd9;font:14px system-ui,sans-serif">'
+    + '<b style="font-family:var(--f-display,monospace);letter-spacing:1px;color:#a6e05a">DRAWING</b><span data-n style="flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>'
+    + '<span data-m class="note" style="color:#8a998f">Loading Piskel…</span>'
+    + '<button data-c class="btn">Cancel</button><button data-s class="btn send" disabled>Save drawing</button></div>'
+    + '<iframe title="Piskel pixel-art editor" style="flex:1;border:0;width:100%;background:#1d1d1d"></iframe>';
+  ov.querySelector("[data-n]").textContent = name || "";
+  const fr = ov.querySelector("iframe"), msg = ov.querySelector("[data-m]"), sv = ov.querySelector("[data-s]");
+  const close = () => { ov.remove(); document.body.style.overflow = ""; };
+  ov.querySelector("[data-c]").onclick = close;
+  document.body.appendChild(ov); document.body.style.overflow = "hidden";
+  fr.src = window.EH_PISKEL;
+  let tries = 0;
+  const ready = setInterval(() => {
+    const w = fr.contentWindow; tries++;
+    const app = w && w.pskl && w.pskl.app;
+    if (app && app.piskelController && w.$ && w.$.publish){
+      clearInterval(ready);
+      try { w._externalPiskel = serialized ? JSON.parse(serialized) : blankPiskel(32, 32); w.$.publish("EXTERNAL_PISKEL_READY"); } catch(_){}
+      msg.textContent = "Tip: keep it small (32×32 or 64×64, a few frames)."; sv.disabled = false;
+    } else if (tries > 100){ clearInterval(ready); msg.textContent = "Piskel didn't load. Try again."; }
+  }, 150);
+  sv.onclick = () => {
+    const w = fr.contentWindow, app = w.pskl.app, pc = app.piskelController;
+    const r = {ser: pc.serialize(), png: app.getFramesheetAsPng(), w: pc.getWidth(), h: pc.getHeight(), frames: pc.getFrameCount()};
+    if (r.ser.length + r.png.length > 42000){ msg.textContent = "Too big to save (" + Math.round((r.ser.length + r.png.length) / 1000) + " KB). Make it smaller or use fewer frames (limit about 40 KB)."; msg.style.color = "#e07a5f"; return; }
+    onSave(r); close(); toast("Drawing saved");
+  };
 }
 
 /* ============ boot ============ */

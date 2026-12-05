@@ -1,0 +1,1 @@
+Piskel web build (Apache-2.0), built 2026-12-05 from https://github.com/piskelapp/piskel commit 13ada0e. Used as the Studio drawing tool.
