@@ -59,7 +59,28 @@
     try { var r = await fetch("key.json?t=" + Date.now(), {cache: "no-store"}); if (r.ok) keyFile = await r.json(); } catch(_){}
     if (keyFile && ls(PINKEY)) await unlock(ls(PINKEY));
     bar();
+    if (keyFile && !saveKey && !sessionStorage.getItem("eh_just_look")) gate();
   }
+
+  /* ---- PIN screen when the page opens ---- */
+  function gate(){
+    var g = document.createElement("div");
+    g.setAttribute("style", "position:fixed;inset:0;z-index:99999;display:grid;place-items:center;padding:16px;background:rgba(5,8,7,.9);font:16px/1.5 system-ui,sans-serif");
+    g.innerHTML = '<form style="background:#111614;color:#d6dfd9;border:1px solid #26322b;border-radius:12px;padding:26px;width:100%;max-width:340px;display:flex;flex-direction:column;gap:12px">'
+      + '<div style="font:600 15px ui-monospace,Consolas,monospace;letter-spacing:2px;color:#a6e05a">EVENT HORIZON</div>'
+      + '<div style="color:#8a998f;font-size:14px">Enter the team PIN to edit and save. Anyone can look around without it.</div>'
+      + '<input type="password" inputmode="numeric" maxlength="12" aria-label="Team PIN" placeholder="PIN" autocomplete="off" style="font:600 28px ui-monospace,Consolas,monospace;letter-spacing:12px;text-align:center;padding:10px;border:1px solid #26322b;border-radius:8px;background:#0a0d0c;color:#d6dfd9;width:100%">'
+      + '<div role="alert" style="color:#e07a5f;font-size:14px;min-height:1.2em"></div>'
+      + '<button type="submit" style="' + BTN + ';padding:11px">Unlock editing</button>'
+      + '<button type="button" data-look style="font:14px system-ui;padding:9px;border:1px solid #26322b;border-radius:8px;background:none;color:#8a998f;cursor:pointer">Just look around</button></form>';
+    var form = g.querySelector("form"), inp = g.querySelector("input"), err = g.querySelector("[role=alert]");
+    g.querySelector("[data-look]").onclick = function(){ try { sessionStorage.setItem("eh_just_look", "1"); } catch(_){} g.remove(); };
+    form.onsubmit = async function(e){ e.preventDefault(); err.textContent = "Checking…";
+      if (await unlock(inp.value.trim())){ g.remove(); setStatusText("Editing unlocked"); } else { err.textContent = "Wrong PIN."; inp.value = ""; inp.focus(); } };
+    var add = function(){ document.body.appendChild(g); inp.focus(); };
+    document.body ? add() : document.addEventListener("DOMContentLoaded", add);
+  }
+  function setStatusText(t){ var s = document.getElementById("stext"); if (s) s.textContent = t; }
 
   function who(){ return ls("studio_me") || ""; }
   function schedule(){ clearTimeout(timer); if (saveKey) timer = setTimeout(autoSend, 6000); }
