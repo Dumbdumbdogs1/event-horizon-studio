@@ -1,0 +1,325 @@
+{
+ "notes": {
+  "note01": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note01",
+   "num": 1,
+   "room": "D01",
+   "status": "Idea",
+   "text": "",
+   "title": "Alarm Log: Containment Breach",
+   "zone": "Docking Ring"
+  },
+  "note02": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note02",
+   "num": 2,
+   "room": "D04",
+   "status": "Idea",
+   "text": "",
+   "title": "Prototype Case: Handling Manual",
+   "zone": "Docking Ring"
+  },
+  "note03": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note03",
+   "num": 3,
+   "room": "D06",
+   "status": "Idea",
+   "text": "",
+   "title": "Infusion Protocol: Metals and Organics",
+   "zone": "Docking Ring"
+  },
+  "note04": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note04",
+   "num": 4,
+   "room": "S02",
+   "status": "Idea",
+   "text": "",
+   "title": "Shipping Manifest: Live Specimens",
+   "zone": "Cargo Spine"
+  },
+  "note05": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note05",
+   "num": 5,
+   "room": "S05",
+   "status": "Idea",
+   "text": "",
+   "title": "Cold Storage Inventory",
+   "zone": "Cargo Spine"
+  },
+  "note06": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note06",
+   "num": 6,
+   "room": "S09",
+   "status": "Idea",
+   "text": "",
+   "title": "Security Directive 7",
+   "zone": "Cargo Spine"
+  },
+  "note07": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note07",
+   "num": 7,
+   "room": "S12",
+   "status": "Idea",
+   "text": "",
+   "title": "Specimen File: The Bulwark",
+   "zone": "Cargo Spine"
+  },
+  "note08": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note08",
+   "num": 8,
+   "room": "H04",
+   "status": "Idea",
+   "text": "",
+   "title": "Trial One: The First Clones",
+   "zone": "Hydroponics"
+  },
+  "note09": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note09",
+   "num": 9,
+   "room": "H10",
+   "status": "Idea",
+   "text": "",
+   "title": "Why They Came Out Mindless",
+   "zone": "Hydroponics"
+  },
+  "note10": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note10",
+   "num": 10,
+   "room": "H15",
+   "status": "Idea",
+   "text": "",
+   "title": "Specimen File: The Choir",
+   "zone": "Hydroponics"
+  },
+  "note11": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note11",
+   "num": 11,
+   "room": "H-S1",
+   "status": "Idea",
+   "text": "",
+   "title": "Compost Log",
+   "zone": "Hydroponics"
+  },
+  "note12": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note12",
+   "num": 12,
+   "room": "R08",
+   "status": "Idea",
+   "text": "",
+   "title": "The Field Runs on the Reactor",
+   "zone": "Coolant Reactor"
+  },
+  "note13": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note13",
+   "num": 13,
+   "room": "R12",
+   "status": "Idea",
+   "text": "",
+   "title": "Tank Feeding Schedule",
+   "zone": "Coolant Reactor"
+  },
+  "note14": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note14",
+   "num": 14,
+   "room": "R17",
+   "status": "Idea",
+   "text": "",
+   "title": "Specimen File: The Tidal Leech",
+   "zone": "Coolant Reactor"
+  },
+  "note15": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note15",
+   "num": 15,
+   "room": "R-S1",
+   "status": "Idea",
+   "text": "",
+   "title": "Sump Maintenance Report",
+   "zone": "Coolant Reactor"
+  },
+  "note16": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note16",
+   "num": 16,
+   "room": "HB09",
+   "status": "Idea",
+   "text": "",
+   "title": "Hull Stress Report",
+   "zone": "Hull Breach"
+  },
+  "note17": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note17",
+   "num": 17,
+   "room": "HB10",
+   "status": "Idea",
+   "text": "",
+   "title": "Galley Notice: Rations Halved",
+   "zone": "Hull Breach"
+  },
+  "note18": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note18",
+   "num": 18,
+   "room": "HB13",
+   "status": "Idea",
+   "text": "",
+   "title": "Debris Field Survey",
+   "zone": "Hull Breach"
+  },
+  "note19": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note19",
+   "num": 19,
+   "room": "HB12",
+   "status": "Idea",
+   "text": "",
+   "title": "Last Outgoing Transmission",
+   "zone": "Hull Breach"
+  },
+  "note20": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note20",
+   "num": 20,
+   "room": "OB04",
+   "status": "Idea",
+   "text": "",
+   "title": "Observing the Event Horizon",
+   "zone": "Observatory"
+  },
+  "note21": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note21",
+   "num": 21,
+   "room": "OB07",
+   "status": "Idea",
+   "text": "",
+   "title": "Time Runs Slower Here",
+   "zone": "Observatory"
+  },
+  "note22": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note22",
+   "num": 22,
+   "room": "OB14",
+   "status": "Idea",
+   "text": "",
+   "title": "Specimen File: The Echo",
+   "zone": "Observatory"
+  },
+  "note23": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note23",
+   "num": 23,
+   "room": "OB-S1",
+   "status": "Idea",
+   "text": "",
+   "title": "Lens Calibration Notes",
+   "zone": "Observatory"
+  },
+  "note24": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note24",
+   "num": 24,
+   "room": "F07",
+   "status": "Idea",
+   "text": "",
+   "title": "Strange Matter: Properties",
+   "zone": "The Fold"
+  },
+  "note25": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note25",
+   "num": 25,
+   "room": "F13",
+   "status": "Idea",
+   "text": "",
+   "title": "The Fold Was Not an Accident",
+   "zone": "The Fold"
+  },
+  "note26": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note26",
+   "num": 26,
+   "room": "F16",
+   "status": "Idea",
+   "text": "",
+   "title": "Survey of the Inner Rooms",
+   "zone": "The Fold"
+  },
+  "note27": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note27",
+   "num": 27,
+   "room": "F-S2",
+   "status": "Idea",
+   "text": "",
+   "title": "The Room That Repeats",
+   "zone": "The Fold"
+  },
+  "note28": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note28",
+   "num": 28,
+   "room": "A05",
+   "status": "Idea",
+   "text": "",
+   "title": "The Unrustable Metal",
+   "zone": "Accretion Face"
+  },
+  "note29": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note29",
+   "num": 29,
+   "room": "A09",
+   "status": "Idea",
+   "text": "",
+   "title": "Disk Radiation Warning",
+   "zone": "Accretion Face"
+  },
+  "note30": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note30",
+   "num": 30,
+   "room": "A13",
+   "status": "Idea",
+   "text": "",
+   "title": "Heat Shield Failure Log",
+   "zone": "Accretion Face"
+  },
+  "note31": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note31",
+   "num": 31,
+   "room": "A-S2",
+   "status": "Idea",
+   "text": "",
+   "title": "What the Haze Hides",
+   "zone": "Accretion Face"
+  },
+  "note32": {
+   "by": "Design chat (draft title: rename freely)",
+   "id": "note32",
+   "num": 32,
+   "room": "E05",
+   "status": "Idea",
+   "text": "",
+   "title": "Life Pod 7: The Last One Left",
+   "zone": "Event Horizon"
+  }
+ },
+ "outbox": []
+}
