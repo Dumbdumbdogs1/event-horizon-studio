@@ -1,4 +1,11 @@
 {
+ "ideas": {
+  "zz_setup_test": {
+   "id": "zz_setup_test",
+   "title": "Setup test (auto-deleted)",
+   "updated": "2026-12-05T00:00:00Z"
+  }
+ },
  "notes": {
   "note01": {
    "by": "Design chat (draft title: rename freely)",
