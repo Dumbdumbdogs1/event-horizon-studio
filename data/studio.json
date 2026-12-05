@@ -1,4 +1,52 @@
 {
+ "cards": {
+  "clock_worm": {
+   "desc": null,
+   "drops": [
+    [
+     "Clock-worm Coil",
+     25,
+     "organic"
+    ],
+    [
+     "Lens Eye",
+     20,
+     "organic"
+    ],
+    [
+     "Echo Tissue",
+     5,
+     "organic"
+    ]
+   ],
+   "photo": null,
+   "updated": "2026-10-06T08:12:49.408Z",
+   "where": null
+  },
+  "folded_one": {
+   "desc": null,
+   "drops": [
+    [
+     "Strange Matter",
+     10,
+     "metal"
+    ],
+    [
+     "Graft Nerve",
+     15,
+     "organic"
+    ],
+    [
+     "Heartworm",
+     10,
+     "organic"
+    ]
+   ],
+   "photo": null,
+   "updated": "2026-10-06T08:12:25.771Z",
+   "where": null
+  }
+ },
  "ideas": {},
  "notes": {
   "note01": {
@@ -322,5 +370,11 @@
    "zone": "Event Horizon"
   }
  },
- "outbox": []
+ "outbox": [],
+ "story": {
+  "main": {
+   "text": "   The game opens with a high stakes chase scene against the bulwark that teaches running jummping and evasion all while red flashing lights signify all the anomalous prisoner's (the bosses) have escaped. The reason the anomalous prisoners were there is so they could be safely studied and contained around the blackhole while the scientists used their DNA to create powerful bioweapons that could be controlled, but so far all their efforts have made a mindless animals (the basic enemies found throuought the game, this being discoverd by the player with scientific notes strewn about). The unamed astronaut, after the chase scene ends and is trampled by the bulwark, wakes up without his memories and very injured. They limp around desparately trying to find a way to heal himself when he stumbles upon a large metal case riddled with faded warnings & prototype lables (Which is why it has to be on a specific unrustable metal to work, this is reveled in later experiment notes). Desperate he opens it to find the portal drive along with some healing chips. After healing themself the player will learn how to use the portal gun and its mechanics to fight defned and transport themselfs. In a area similar to where they find the portal gun the astronaut finds a note explaining the positive effects of inffusing the differnt metals and organic matirels into his armour and the upgrades the portal gun can get. Running through room after the room theough the cargo ridge the player gets more adept at using their portal gun for different things until they run into the first anomalous prisoner, the Bulwark. Using different methods depending on the players affinity (Which is decided when the player calibrates the gun at the begining of the game) Like just attacking it with offensive abilities, redirecting its progectiles back at it with it's defensive abilities, or teleporting behind pillars for the boss to crash into, the player deafeats the boss and gets an upgrade for his portal gun. Play procedes like this in the next area until the player reaches the second anomalous prisoner, the Choir. Using different methods to best the boss based on the affinity the player gets another upgrade. Through the game the Player learns more of how the blackhole works and the ship by optional notes as they beat the all the anomalous prisoner's (The Tidal Leach, The Echo and the Captive himself, who is so powerful they couldn't clone him only contain him). At the end when the Player deafeats the Captive two endings can play. If the player didn't get enough of the  scientific notes, they falls into the blackhole along with the Captive, but if they did he manages to escape the blackhole and the ship with the last remaining life pod on the event horizon (Where the Captive is kept)",
+   "updated": "2026-10-01T04:19:23.736Z"
+  }
+ }
 }

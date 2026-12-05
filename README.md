@@ -5,6 +5,10 @@ the player's skill tree, creature skills, new materials, upgrades, lore and the 
 
 **Open it:** https://dumbdumbdogs1.github.io/event-horizon-studio/
 
+Also on this site: the [Room Lab](https://dumbdumbdogs1.github.io/event-horizon-studio/room_lab.html),
+the [Station Bestiary](https://dumbdumbdogs1.github.io/event-horizon-studio/bestiary.html) and
+[the game itself](https://dumbdumbdogs1.github.io/event-horizon-studio/game/play.html). They all save to the same place.
+
 ## How saving works (no server)
 - Everything the team has saved lives in [`data/studio.json`](data/studio.json); the page loads it for everyone.
 - Your edits are kept in your browser first. Press **Send to team**: a GitHub issue opens, pre-filled.

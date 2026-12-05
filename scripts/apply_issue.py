@@ -4,7 +4,9 @@ Prints one of: applied / not-a-save / needs-approval / invalid:<reason>
 """
 import json, os, re, sys
 
-COLLECTIONS = {"notes", "journal", "diary", "tree", "skills", "materials", "upgrades", "lore", "ideas"}
+COLLECTIONS = {"notes", "journal", "diary", "tree", "skills", "materials", "upgrades", "lore", "ideas",   # Studio
+               "rooms", "tuning", "story",                                                             # Room Lab
+               "cards", "custom"}                                                                      # Bestiary
 ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,120}$")
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 DATA = "data/studio.json"

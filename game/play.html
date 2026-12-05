@@ -1,0 +1,101 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"></head><body>
+<title>Event Horizon</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Silkscreen&family=Chakra+Petch:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* Full-screen game shell. Single dark look: it's the game's own title screen colours. */
+:root{color-scheme:dark;--bg:#000;--fg:#d6dfd9;--muted:#8a998f;--toxic:#a6e05a;--line:#24302a;--red:#ff5a4f}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);overflow:hidden}
+body{font:15px/1.4 "Chakra Petch",system-ui,sans-serif}
+#canvas{display:block;width:100vw;height:100vh;height:100dvh;outline:none;image-rendering:pixelated;background:#000}
+#cover{position:fixed;inset:0;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 120%,#3a1d08 0%,#120a05 35%,#000 70%);z-index:2;padding-inline:16px}
+.panel{display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center;max-width:520px}
+h1{font-family:"Silkscreen",monospace;font-size:clamp(26px,6vw,46px);letter-spacing:3px;margin:0;color:var(--fg);text-shadow:0 0 18px rgba(255,154,61,.35)}
+.sub{color:var(--muted);font-size:14px;max-width:44ch}
+#start{font-family:"Silkscreen",monospace;font-size:14px;letter-spacing:1px;background:var(--toxic);color:#0a0d0c;border:0;border-radius:6px;padding:12px 26px;cursor:pointer}
+#start[disabled]{opacity:.5;cursor:wait}
+.bar{width:min(360px,80vw);height:6px;background:#111;border:1px solid var(--line);border-radius:3px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--toxic);transition:width .2s}
+#msg{font-size:13px;color:var(--muted);min-height:1.4em}
+#msg.err{color:var(--red)}
+.keys{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:center}
+.keys b{color:var(--fg);font-weight:600}
+#fs{position:fixed;right:calc(12px + env(safe-area-inset-right,0px));bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:3;background:rgba(10,13,12,.7);color:var(--fg);border:1px solid var(--line);border-radius:5px;padding:6px 10px;font:12px "Chakra Petch",sans-serif;cursor:pointer;opacity:.55}
+#fs:hover{opacity:1}
+:focus-visible{outline:2px solid var(--toxic);outline-offset:3px}
+</style>
+
+<canvas id="canvas" tabindex="0">Your browser can't show the game canvas.</canvas>
+<div id="cover">
+  <div class="panel">
+    <h1>EVENT HORIZON</h1>
+    <p class="sub">The real game, running in your browser. Best on a desktop with a keyboard and mouse (or a controller).</p>
+    <button id="start" disabled>LOADING…</button>
+    <div class="bar"><i id="bar"></i></div>
+    <p id="msg">Fetching the engine (about 32 MB the first time).</p>
+    <div class="keys"><span><b>A D</b> move</span><span><b>Space</b> jump</span><span><b>Left / right click</b> portals</span><span><b>J</b> Cutter</span><span><b>K</b> Pulse</span><span><b>Esc</b> pause</span></div>
+  </div>
+</div>
+<button id="fs" hidden>Fullscreen</button>
+
+<script src="index.js"></script>
+<script>
+(() => {
+  "use strict";
+  // The engine and game data are published gzipped and split (artifact files are capped at 15 MB).
+  // We rebuild them in the browser, then hand them to Godot's own loader by answering its fetch() calls.
+  const PARTS = { "index.wasm": ["eng0.gz.wasm"], "index.pck": ["pck0.gz.wasm", "pck1.gz.wasm"] };
+  const SIZES = { "index.pck": 28960704, "index.wasm": 39514754 };
+  const msg = document.getElementById("msg"), bar = document.getElementById("bar"), start = document.getElementById("start");
+  const say = (t, err) => { msg.textContent = t; msg.className = err ? "err" : ""; };
+  const totalGz = { done: 0 };
+  async function fetchPart(url, track){
+    const r = await fetch(url); if (!r.ok) throw new Error(url + " (" + r.status + ")");
+    const reader = r.body.getReader(), chunks = [];
+    for (;;){ const {done, value} = await reader.read(); if (done) break; chunks.push(value); track(value.byteLength); }
+    return new Blob(chunks);
+  }
+  async function assemble(name, track){
+    const blobs = []; for (const p of PARTS[name]) blobs.push(await fetchPart(p, track));
+    const stream = new Blob(blobs).stream().pipeThrough(new DecompressionStream("gzip"));
+    return await new Response(stream).arrayBuffer();
+  }
+  const ready = {};
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : (input && input.url) || "";
+    const base = url.split("?")[0].split("/").pop();
+    if (ready[base]){
+      const buf = await ready[base];
+      return new Response(buf, { status: 200, headers: { "Content-Type": base.endsWith(".wasm") ? "application/wasm" : "application/octet-stream", "Content-Length": String(buf.byteLength) } });
+    }
+    return realFetch(input, init);
+  };
+  if (typeof DecompressionStream === "undefined"){ say("This browser is too old to run the game (no DecompressionStream). Try a current Chrome, Edge or Firefox.", true); return; }
+  if (typeof Engine === "undefined"){ say("The engine script didn't load.", true); return; }
+
+  let got = 0; const expect = 32 * 1024 * 1024;
+  const track = n => { got += n; bar.style.width = Math.min(100, 100 * got / expect).toFixed(1) + "%"; };
+  ready["index.wasm"] = assemble("index.wasm", track);
+  ready["index.pck"] = ready["index.wasm"].then(() => assemble("index.pck", track));
+  Promise.all([ready["index.wasm"], ready["index.pck"]]).then(() => {
+    bar.style.width = "100%"; say("Ready. Click start (sound needs a click to begin).");
+    start.disabled = false; start.textContent = "START"; start.focus();
+  }).catch(e => say("Couldn't load the game: " + e.message, true));
+
+  const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":SIZES,"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+  start.addEventListener("click", async () => {
+    start.disabled = true; start.textContent = "STARTING…"; say("Starting the engine…");
+    try {
+      const engine = new Engine(GODOT_CONFIG);
+      await engine.startGame({ onProgress: (cur, total) => { if (total > 0) bar.style.width = (100 * cur / total).toFixed(1) + "%"; } });
+      document.getElementById("cover").remove();
+      const fs = document.getElementById("fs"); fs.hidden = false;
+      fs.addEventListener("click", () => { const el = document.documentElement; (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen()).catch(() => {}); document.getElementById("canvas").focus(); });
+      document.getElementById("canvas").focus();
+    } catch(e){ start.disabled = false; start.textContent = "TRY AGAIN"; say("The engine couldn't start: " + (e && e.message ? e.message : e), true); }
+  });
+})();
+</script>
+
+</body></html>

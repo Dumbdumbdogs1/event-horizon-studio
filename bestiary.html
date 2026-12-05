@@ -1,0 +1,735 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script>window.EH_REPO = "Dumbdumbdogs1/event-horizon-studio";</script>
+<script>
+/* GitHub-only adapter for the Studio (no server).
+   Read:  data/studio.json from the repo (GitHub API, falls back to the Pages copy), polled every 2 min
+          (every 20 s for a few minutes after a save).
+   Write: edits are kept on this device as "pending", then sent automatically as a GitHub issue using a
+          save key (an issues-only token) that is locked with the team PIN (key.json, AES-GCM + PBKDF2).
+          A GitHub Action applies the issue to data/studio.json. Pending items clear once the repo shows them.
+          Without key.json it falls back to opening a pre-filled issue for the visitor to submit. */
+(function(){
+  if (window.claude && window.claude.use) return;
+  var REPO = window.EH_REPO, KEY = "eh_studio_pending", PINKEY = "eh_studio_pin";
+  var API = "https://api.github.com/repos/" + REPO;
+  var listeners = {}, remote = {}, loaded = false, saveKey = null, keyFile = null, sending = false, timer = null, fastUntil = 0, lastErr = "";
+
+  function ls(k, v){ try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch(_){ return null; } }
+  function pending(){ try { var p = JSON.parse(ls(KEY) || "null"); if (p && p.docs) { p.outbox = p.outbox || []; p.sent = p.sent || {}; return p; } } catch(_){} return {docs:{}, outbox:[], sent:{}}; }
+  function savePending(p){ ls(KEY, JSON.stringify(p)); bar(); schedule(); }
+
+  async function fetchRemote(){
+    try { var r = await fetch(API + "/contents/data/studio.json?t=" + Date.now(), {headers: {Accept: "application/vnd.github.raw+json"}, cache: "no-store"}); if (!r.ok) throw 0; return await r.json(); }
+    catch(_){ var r2 = await fetch("data/studio.json?t=" + Date.now(), {cache: "no-store"}); return await r2.json(); }
+  }
+  function view(col){
+    var out = Object.assign({}, remote[col] || {}), p = pending().docs;
+    for (var k in p){ var s = k.split("/"); if (s[0] === col){ if (p[k] === null) delete out[s[1]]; else out[s[1]] = p[k]; } }
+    return out;
+  }
+  function emit(col){
+    var v = view(col), cb = listeners[col]; if (!cb) return;
+    cb({docs: Object.keys(v).map(function(id){ var d = v[id]; return {id: id, exists: true, data: function(){ return d; }}; })});
+  }
+  function prune(){   // drop pending items the repo already has
+    var p = pending(), changed = false;
+    for (var k in p.docs){ var s = k.split("/"), r = (remote[s[0]] || {})[s[1]], want = p.docs[k];
+      if ((want === null && !r) || (want && r && r.updated === want.updated)){ delete p.docs[k]; delete p.sent[k]; changed = true; } }
+    var seen = {}; (remote.outbox || []).forEach(function(o){ seen[o.key] = 1; });
+    var ob = p.outbox.filter(function(o){ return !seen[o.key]; }); if (ob.length !== p.outbox.length){ p.outbox = ob; changed = true; }
+    if (changed){ ls(KEY, JSON.stringify(p)); bar(); }
+  }
+  async function poll(){
+    try { remote = await fetchRemote() || {}; loaded = true; prune(); for (var c in listeners) emit(c); }
+    catch(e){ if (!loaded){ loaded = true; for (var c2 in listeners) emit(c2); } }
+    setTimeout(poll, Date.now() < fastUntil ? 20000 : document.hidden ? 300000 : 120000);
+  }
+
+  /* ---- PIN-locked save key ---- */
+  function b64(s){ return Uint8Array.from(atob(s), function(c){ return c.charCodeAt(0); }); }
+  async function unlock(pin){
+    if (!keyFile) return false;
+    try {
+      var base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveKey"]);
+      var k = await crypto.subtle.deriveKey({name: "PBKDF2", salt: b64(keyFile.salt), iterations: keyFile.iter, hash: "SHA-256"}, base, {name: "AES-GCM", length: 256}, false, ["decrypt"]);
+      var pt = await crypto.subtle.decrypt({name: "AES-GCM", iv: b64(keyFile.iv)}, k, b64(keyFile.ct));
+      saveKey = new TextDecoder().decode(pt); ls(PINKEY, pin); bar(); schedule(); return true;
+    } catch(_){ return false; }
+  }
+  async function loadKey(){
+    try { var r = await fetch("key.json?t=" + Date.now(), {cache: "no-store"}); if (r.ok) keyFile = await r.json(); } catch(_){}
+    if (keyFile && ls(PINKEY)) await unlock(ls(PINKEY));
+    bar();
+  }
+
+  function who(){ return ls("studio_me") || ""; }
+  function schedule(){ clearTimeout(timer); if (saveKey) timer = setTimeout(autoSend, 6000); }
+  async function autoSend(){
+    if (sending || !saveKey) return;
+    var p = pending(), now = Date.now(), changes = [], keys = [];
+    for (var k in p.docs){ var sig = JSON.stringify(p.docs[k]), s = p.sent[k];
+      if (s && s.sig === sig && now - s.at < 600000) continue;          // already sent, waiting for the repo
+      var parts = k.split("/"); changes.push({collection: parts[0], id: parts[1], doc: p.docs[k]}); keys.push([k, sig]); }
+    var ob = p.outbox.filter(function(o){ return !o.sentAt || now - o.sentAt > 600000; });
+    if (!changes.length && !ob.length) return;
+    // one GitHub issue holds ~65k characters: send what fits now, the rest on the next round
+    var size = 0, fit = [], fitKeys = [];
+    for (var ci = 0; ci < changes.length; ci++){ var cs = JSON.stringify(changes[ci]).length;
+      if (fit.length && size + cs > 52000) break; fit.push(changes[ci]); fitKeys.push(keys[ci]); size += cs; }
+    if (fit.length < changes.length){ ob = []; setTimeout(schedule, 20000); }
+    changes = fit; keys = fitKeys;
+    sending = true; bar();
+    var payload = {v: 1, by: who(), changes: changes, outbox: ob.map(function(o){ return {key: o.key, at: o.at, text: o.text, by: who()}; })};
+    var body = "<!-- studio-save -->\nSaved from the Event Horizon Studio" + (who() ? " by " + who() : "") + ".\n\n```json\n" + JSON.stringify(payload, null, 1) + "\n```\n";
+    try {
+      var r = await fetch(API + "/issues", {method: "POST", headers: {Authorization: "Bearer " + saveKey, Accept: "application/vnd.github+json", "Content-Type": "application/json"},
+        body: JSON.stringify({title: "Studio save: " + (changes.length + ob.length) + " change(s)" + (who() ? " by " + who() : ""), body: body})});
+      if (r.status === 401 || r.status === 403){ lastErr = "The save key has expired or was removed. Tell the design chat."; throw 0; }
+      if (!r.ok){ lastErr = "GitHub refused the save (" + r.status + "). Will retry."; throw 0; }
+      p = pending(); keys.forEach(function(x){ p.sent[x[0]] = {sig: x[1], at: now}; });
+      p.outbox.forEach(function(o){ if (ob.some(function(b){ return b.key === o.key; })) o.sentAt = now; });
+      ls(KEY, JSON.stringify(p)); lastErr = ""; fastUntil = Date.now() + 240000; setTimeout(poll, 25000);
+    } catch(e){ if (!lastErr) lastErr = "Couldn't reach GitHub. Will retry."; setTimeout(schedule, 30000); }
+    sending = false; bar();
+  }
+
+  var firstLoad = new Promise(function(res){ var iv = setInterval(function(){ if (loaded){ clearInterval(iv); res(); } }, 100); });
+  var db = {
+    doc: function(path){ return {
+      get: async function(){ await firstLoad; var s = path.split("/"), d = view(s[0])[s[1]]; return {id: s[1], exists: !!d, data: function(){ return d; }}; },
+      set: async function(d){ var p = pending(); p.docs[path] = JSON.parse(JSON.stringify(d)); savePending(p); },
+      delete: async function(){ var p = pending(); p.docs[path] = null; savePending(p); } }; },
+    collection: function(c){ return { onSnapshot: function(cb){ listeners[c] = cb; if (loaded) emit(c); return function(){ delete listeners[c]; }; } }; }
+  };
+  var comments = {
+    canSendToClaude: async function(){ return "available"; },
+    anchorFor: async function(){ return null; },
+    sendToClaude: async function(o){ var p = pending(); p.outbox.push({key: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: new Date().toISOString(), text: o.text}); savePending(p); }
+  };
+
+  /* ---- status bar ---- */
+  var el;
+  var BTN = "font:600 14px system-ui;padding:8px 14px;border:0;border-radius:7px;background:#a6e05a;color:#0a0d0c;cursor:pointer";
+  function bar(){
+    if (!document.body) return;
+    if (!el){
+      el = document.createElement("div");
+      el.setAttribute("style", "position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9999;display:none;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 32px);background:#111614;color:#d6dfd9;border:1px solid #a6e05a;border-radius:10px;padding:10px 14px;font:14px/1.4 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.4)");
+      el.innerHTML = '<span data-t></span>'
+        + '<form data-pin style="display:none;gap:8px;align-items:center"><input type="password" inputmode="numeric" maxlength="12" aria-label="Team PIN" placeholder="PIN" autocomplete="off" style="width:90px;font:600 16px ui-monospace,Consolas,monospace;letter-spacing:4px;text-align:center;padding:7px;border:1px solid #26322b;border-radius:7px;background:#0a0d0c;color:#d6dfd9"><button style="' + BTN + '">Unlock saving</button></form>'
+        + '<button data-send style="display:none;' + BTN + '">Send to team</button>';
+      el.querySelector("[data-pin]").onsubmit = async function(e){ e.preventDefault(); var i = el.querySelector("[data-pin] input");
+        if (!(await unlock(i.value.trim()))){ i.value = ""; el.querySelector("[data-t]").textContent = "Wrong PIN."; } };
+      el.querySelector("[data-send]").onclick = manualSend;
+      document.body.appendChild(el);
+    }
+    var p = pending(), n = Object.keys(p.docs).length + p.outbox.length, t = el.querySelector("[data-t]");
+    var showPin = keyFile && !saveKey, showSend = !keyFile;
+    el.style.display = n || (showPin && ls(KEY)) ? "flex" : "none";
+    el.querySelector("[data-pin]").style.display = showPin ? "flex" : "none";
+    el.querySelector("[data-send]").style.display = showSend && n ? "inline-block" : "none";
+    var c = n + (n === 1 ? " change" : " changes");
+    t.textContent = lastErr ? lastErr
+      : showPin ? c + " saved on this device only. Enter the team PIN to share them."
+      : showSend ? c + " saved on this device only. Not shared yet."
+      : sending ? "Saving " + c + "…"
+      : c + " sent. Live for everyone in about a minute.";
+  }
+  async function manualSend(){   // fallback when the site has no save key
+    var p = pending(), changes = [];
+    for (var k in p.docs){ var s = k.split("/"); changes.push({collection: s[0], id: s[1], doc: p.docs[k]}); }
+    var payload = {v: 1, by: who(), changes: changes, outbox: p.outbox.map(function(o){ return {key: o.key, at: o.at, text: o.text, by: who()}; })};
+    var body = "<!-- studio-save -->\nSent from the Event Horizon Studio. Press **Submit** below.\n\n```json\n" + JSON.stringify(payload, null, 1) + "\n```\n";
+    var url = "https://github.com/" + REPO + "/issues/new?title=" + encodeURIComponent("Studio save: " + (changes.length + payload.outbox.length) + " change(s)") + "&body=";
+    if ((url + encodeURIComponent(body)).length < 7500) window.open(url + encodeURIComponent(body), "_blank", "noopener");
+    else { try { await navigator.clipboard.writeText(body); } catch(_){} alert("Copied your changes. On the GitHub page, paste with Ctrl+V and press Submit."); window.open(url, "_blank", "noopener"); }
+    fastUntil = Date.now() + 300000; setTimeout(poll, 60000);
+  }
+
+  document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", bar) : bar();
+  loadKey(); poll();
+  // Photos (Bestiary): no file storage on GitHub, so a photo becomes a small JPEG kept inside the entry.
+  var assets = { upload: async function(blob){
+    var url = URL.createObjectURL(blob);
+    try {
+      var img = await new Promise(function(res, rej){ var i = new Image(); i.onload = function(){ res(i); }; i.onerror = rej; i.src = url; });
+      for (var max = 420, q = 0.8; ; max = Math.round(max * 0.8), q = Math.max(0.5, q - 0.08)){
+        var s = Math.min(1, max / Math.max(img.width, img.height)), cv = document.createElement("canvas");
+        cv.width = Math.round(img.width * s); cv.height = Math.round(img.height * s); cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+        var du = cv.toDataURL("image/jpeg", q);
+        if (du.length < 30000 || max < 120) return {id: du};
+      }
+    } finally { URL.revokeObjectURL(url); }
+  } };
+  window.claude = { use: async function(n){ return n === "db" ? db : n === "comments" ? comments : n === "assets" ? assets : null; } };
+})();
+</script>
+</head><body>
+<title>Station Bestiary</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600&family=Silkscreen&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* Layout: one specimen card at a time, swiped like a field-log; zone chips on top. Single dark look on purpose (matches the game's dying station). */
+:root{
+  color-scheme: dark;
+  --bg:#0a0d0c; --panel:#111614; --panel2:#171d1a; --line:#24302a; --line2:#34443b;
+  --fg:#d6dfd9; --muted:#8a998f; --dim:#5b6a61;
+  --toxic:#a6e05a; --toxic-dim:#4f6b2c; --gold:#ffcf4a; --red:#ff5a4f; --cyan:#3ee6ff;
+  --f-display:"Silkscreen", "Courier New", monospace;
+  --f-body:"Chakra Petch", "Segoe UI", system-ui, sans-serif;
+  --f-mono:"JetBrains Mono", Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{background:var(--bg);color:var(--fg);font:15px/1.45 var(--f-body);padding-inline:16px;padding-block:0 32px;overflow-x:hidden}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--toxic);outline-offset:2px}
+header{max-width:620px;margin:0 auto;padding-block:16px 10px;display:flex;flex-direction:column;gap:10px}
+.title{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-family:var(--f-display);font-size:16px;letter-spacing:1px;color:var(--toxic);margin:0}
+.status{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim)} .dot.ok{background:#7dff9a} .dot.busy{background:var(--gold)} .dot.local{background:#ff4fd8}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;scrollbar-width:thin}
+.chip{flex:none;font-size:12px;border:1px solid var(--line2);background:var(--panel);border-radius:999px;padding:4px 10px;color:var(--muted);white-space:nowrap}
+.chip i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:0}
+.chip[aria-pressed="true"]{color:#0a0d0c;background:var(--toxic);border-color:var(--toxic)}
+.deck{max-width:620px;margin:0 auto;position:relative;touch-action:pan-y}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;transition:transform .28s ease, opacity .28s ease;will-change:transform;user-select:none}
+.card.dragging{transition:none}
+.band{height:6px}
+.photo{position:relative;aspect-ratio:4/3;max-width:100%;background:repeating-linear-gradient(45deg,#0c100e 0 10px,#0f1411 10px 20px);display:grid;place-items:center;border-bottom:1px solid var(--line);cursor:pointer;overflow:hidden}
+.photo img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
+.photo .add{display:flex;flex-direction:column;align-items:center;gap:8px;color:var(--muted);font-size:13px;text-align:center;padding:16px}
+.photo .add b{font-family:var(--f-display);font-size:12px;letter-spacing:1px;color:var(--fg)}
+.photo .sprite{width:96px;height:72px;image-rendering:pixelated}
+.photo.over{outline:2px dashed var(--toxic);outline-offset:-8px}
+.photo .replace{position:absolute;right:10px;bottom:10px;background:rgba(10,13,12,.82);border:1px solid var(--line2);border-radius:4px;padding:4px 9px;font-size:12px}
+.body{padding:16px 18px 18px;display:flex;flex-direction:column;gap:14px}
+.namerow{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.name{font-family:var(--f-display);font-size:18px;letter-spacing:.5px;margin:0;text-wrap:balance}
+.pills{display:flex;gap:6px;flex-wrap:wrap}
+.pill{font-size:11px;border-radius:3px;padding:2px 7px;border:1px solid var(--line2);color:var(--muted);font-family:var(--f-mono)}
+.pill.built{border-color:#7dff9a66;color:#7dff9a}
+.pill.planned{border-color:#ffcf4a66;color:var(--gold)}
+.pill.boss{border-color:#ff5a4f88;color:var(--red)}
+.stats{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.stats b{color:var(--fg);font-weight:600}
+.field label{display:block;font-family:var(--f-display);font-size:9px;letter-spacing:1px;color:var(--muted);margin-bottom:5px}
+textarea{width:100%;background:#0c100e;border:1px solid var(--line2);border-radius:5px;padding:9px 10px;font-size:14px;line-height:1.5;resize:vertical;min-height:64px}
+textarea::placeholder{color:var(--dim)}
+.drops{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px}
+.drops li{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;background:#0c100e;border:1px solid var(--line);border-radius:5px;padding:6px 8px;font-size:13px}
+.drops input{background:transparent;border:0;min-width:0;width:100%;padding:2px 0}
+.drops input.pct{width:54px;text-align:right;font-family:var(--f-mono);font-size:12px}
+.drops .kind{font-size:10px;font-family:var(--f-mono);color:var(--dim);border:1px solid var(--line2);border-radius:3px;padding:1px 5px;cursor:pointer;background:transparent}
+.drops .kind.organic{color:var(--toxic);border-color:var(--toxic-dim)}
+.drops .rm{grid-column:auto;background:transparent;border:0;color:var(--dim);font-size:15px;padding:0 2px}
+.drops li.head{background:transparent;border:0;padding:0 8px;color:var(--dim);font-size:10px;font-family:var(--f-display);letter-spacing:1px}
+.mini{background:var(--panel2);border:1px solid var(--line2);border-radius:4px;padding:5px 10px;font-size:12px;align-self:flex-start}
+.nav{max-width:620px;margin:14px auto 0;display:flex;align-items:center;gap:10px}
+.nav .btn{background:var(--panel);border:1px solid var(--line2);border-radius:6px;padding:9px 16px;font-family:var(--f-display);font-size:11px;letter-spacing:.5px}
+.nav .btn:hover{border-color:var(--toxic-dim)}
+.count{flex:1;text-align:center;font-family:var(--f-mono);font-size:13px;color:var(--muted)}
+.pips{max-width:620px;margin:10px auto 0;display:flex;flex-wrap:wrap;gap:4px;justify-content:center}
+.pip{width:10px;height:10px;border-radius:2px;border:0;padding:0;background:var(--line2)}
+.pip.has{background:var(--toxic-dim)} .pip.cur{outline:2px solid var(--toxic);outline-offset:1px}
+.hint{max-width:620px;margin:10px auto 0;text-align:center;font-size:12px;color:var(--dim)}
+.area{display:flex;flex-wrap:wrap;gap:5px}
+.loot{font-size:11.5px;border:1px solid var(--line2);background:#0c100e;border-radius:999px;padding:3px 9px;color:var(--muted)}
+.loot.metal{border-color:#9fb2c855;color:#c9d6e2}
+.loot.organic{border-color:#4f6b2c;color:var(--toxic)}
+.loot:hover{border-color:var(--toxic)}
+.loot.have{opacity:.45}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media (max-width:420px){.row2{grid-template-columns:1fr}}
+select,.nameinput,.numinput{background:#0c100e;border:1px solid var(--line2);border-radius:5px;padding:7px 9px;font-size:14px;width:100%}
+.nameinput{font-family:var(--f-display);font-size:16px}
+.dna{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.dna b{color:var(--fg)}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.send{background:var(--cyan);color:#06181c;border:0;border-radius:5px;padding:7px 12px;font-weight:600;font-size:13px}
+.send[disabled]{opacity:.45;cursor:not-allowed}
+.create{background:var(--toxic);color:#0a0d0c;border:0;border-radius:6px;padding:9px 14px;font-family:var(--f-display);font-size:11px;letter-spacing:.5px}
+.danger{background:transparent;border:1px solid #ff5a4f66;color:var(--red);border-radius:5px;padding:6px 10px;font-size:12px}
+.notes{font-size:12px;color:var(--muted)}
+.combat{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.combat label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)}
+.combat input,.combat select{background:#0c100e;border:1px solid var(--line2);border-radius:5px;padding:6px 8px;font-size:13px;font-family:var(--f-mono);width:100%}
+.drops select{background:transparent;border:0;min-width:0;width:100%;padding:2px 0;font-size:13px;color:var(--fg)}
+.drops select option{background:#111614}
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--panel2);border:1px solid var(--toxic-dim);padding:8px 14px;border-radius:5px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.show{opacity:1}
+@media (prefers-reduced-motion:reduce){.card{transition:none}}
+</style>
+
+<header>
+  <div class="title"><h1>STATION BESTIARY</h1><button class="create" id="create">+ NEW CREATURE</button><span class="status"><span class="dot" id="sdot"></span><span id="stext">Connecting…</span></span></div>
+  <div class="chips" id="chips" role="group" aria-label="Filter by zone"></div>
+</header>
+
+<div class="deck" id="deck"></div>
+<nav class="nav" aria-label="Cards">
+  <button class="btn" id="prev">◀ Prev</button>
+  <span class="count" id="count"></span>
+  <button class="btn" id="next">Next ▶</button>
+</nav>
+<div class="pips" id="pips"></div>
+<p class="hint">Swipe, drag the card, or use ← → keys. Tap the picture area to add a photo or sketch. Everything saves automatically.</p>
+<input type="file" id="file" accept="image/*" hidden>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(() => {
+"use strict";
+const ZONES = {
+  docking:{name:"Docking Ring", col:"#6f8399"}, cargo:{name:"Cargo Spine", col:"#9a7a48"},
+  hydroponics:{name:"Hydroponics", col:"#4c8f47"}, reactor:{name:"Coolant Reactor", col:"#2f8fa3"},
+  hull:{name:"Hull Breach", col:"#6b8fb8"}, observatory:{name:"Observatory", col:"#8a63b8"},
+  fold:{name:"The Fold", col:"#b0449a"}, accretion:{name:"Accretion Face", col:"#b85a24"},
+  horizon:{name:"Event Horizon", col:"#c9a23a"}
+};
+// Everything that can be found in each area (design doc §2 tables; 41 organics) + scientific notes per zone (STORY.md)
+const AREA = {
+  docking:{metals:["Scrap Aluminium"], organics:["Mite Carapace","Husk Fiber","Rust Moss"], notes:3},
+  cargo:{metals:["Scrap Aluminium","Titanium"], organics:["Chitin Plate","Hauler Sinew","Tendon Weave","Bulwark Horn"], notes:4},
+  hydroponics:{metals:["Titanium","Lead-Tungsten"], organics:["Spore Sac","Biolume Gland","Vine Tendril","Pollen Bladder","Root Knot","Choir Node"], notes:4},
+  reactor:{metals:["Ceramic","Lead-Tungsten"], organics:["Leech Membrane","Eel Dynamo","Rad-Slug Mucus","Gill Frill","Tidal Heart"], notes:4},
+  hull:{metals:["Titanium","Meteoric Iron","Iridium Foil","Shipyard Prime","Starfall Aerogel"], organics:["Void Lung","Drifter Sail","Hound Jaw","Frost Sponge","Vacuum Pearl","Drifter Crest","Comet Barnacle","Frozen Remora"], notes:4},
+  observatory:{metals:["Titanium"], organics:["Echo Tissue","Clock-worm Coil","Lens Eye","Stutter Gland","Echo Core"], notes:4},
+  fold:{metals:["Strange Matter"], organics:["Graft Nerve","Mimic Skin","Tesseract Silk","Fold Marrow","Heartworm"], notes:4},
+  accretion:{metals:["Osmium"], organics:["Cinder Wing","Magma Tick Blood","Moth Dust","Scorch Scale","Ember Gland"], notes:4},
+  horizon:{metals:[], organics:[], notes:1}
+};
+// In-depth location descriptions per zone (design doc §3, MAP_LAYOUT.md)
+const ZONE_DESC = {
+  docking:"The outermost ring, farthest from the black hole. Clean white-grey panels gone grimy, dead lights that only stutter, and windows showing the black hole for the first time. Red alarm lights sweep the corridors since the breakout. It's where the chase starts and where you wake up.",
+  cargo:"The station's central hub: a tall vertical shaft (the Drop) with loading docks, crate stacks and cold storage branching off it. Worn yellow hazard paint, heavy ribbing, conveyor belts and orange work lights. Two wings, each ending in a power relay, and the Bulwark's arena at the bottom.",
+  hydroponics:"The old grow labs, swallowed by alien growth. Overgrowth covers the steel, so you clear it before portals will stick. Grow lights flicker through spore clouds and toxic gas pockets. Planters, vines and dripping water everywhere.",
+  reactor:"The coolant reactor, half flooded. Water volumes you drain and flood with portals, radiation zones glowing green, magnetised steel and humming pumps. Glowing coolant lights the dark.",
+  hull:"The station's torn outer skin, open to space. Low gravity, vacuum, drifting debris plates and meteorites. The rare-material zone: rare metals sit on moving debris and in a sealed shipyard vault.",
+  observatory:"Domes, telescopes and star charts on the lower left, where time runs differently inside bubbles. The big window shows the black hole up close. Clock-like creatures tick in the dark.",
+  fold:"The impossible core of the station. Corridors that loop until you portal out, a tesseract room where gravity rotates, rooms bigger inside than out, and mimics posing as steel. Reached through one-way 'wrong doors'.",
+  accretion:"The side facing the black hole's burning disk. Blinding light, heat haze that makes platforms lie about where they are, scorched plating and overgrowth that burns into steel. The Osmium keel is exposed here.",
+  horizon:"The deepest point, right above the black hole. Gravity bends toward the hole and time stutters. The Captive's cage and the last life pod are here."
+};
+// Combat defaults: cd = attack cooldown (s), kb = knockback dealt (px/s), ranged, range (tiles), proj = projectile speed (px/s)
+const COMBAT = {
+  scav_mite:{cd:0, kb:0, ranged:false, range:0, proj:0}, husk_crawler:{cd:1.2, kb:180, ranged:false, range:3, proj:0},
+  crawler:{cd:0.8, kb:180, ranged:false, range:2, proj:0}, hauler_brute:{cd:3, kb:420, ranged:false, range:7, proj:0},
+  turret_sentinel:{cd:2, kb:220, ranged:true, range:14, proj:180}, bulwark:{cd:2.5, kb:480, ranged:true, range:20, proj:200},
+  spore_walker:{cd:3, kb:120, ranged:true, range:4, proj:60}, vine_lasher:{cd:1.5, kb:260, ranged:false, range:3, proj:0},
+  portal_mite:{cd:0, kb:0, ranged:false, range:0, proj:0}, anchor_grub:{cd:0, kb:0, ranged:false, range:4, proj:0},
+  choir:{cd:2, kb:200, ranged:true, range:12, proj:90}, glow_eel:{cd:1.5, kb:240, ranged:false, range:2, proj:0},
+  rad_slug:{cd:2, kb:120, ranged:false, range:1, proj:0}, tidal_leech:{cd:2.5, kb:420, ranged:false, range:6, proj:0},
+  void_drifter:{cd:2, kb:200, ranged:false, range:2, proj:0}, debris_hound:{cd:1, kb:240, ranged:false, range:2, proj:0},
+  void_drifter_boss:{cd:2, kb:320, ranged:true, range:10, proj:140}, clock_worm:{cd:2, kb:160, ranged:false, range:1, proj:0},
+  stutterer:{cd:1.5, kb:200, ranged:false, range:2, proj:0}, gravity_well:{cd:0, kb:0, ranged:false, range:5, proj:0},
+  echo:{cd:0.35, kb:220, ranged:true, range:12, proj:400}, folded_one:{cd:1.5, kb:220, ranged:false, range:2, proj:0},
+  mimic:{cd:1, kb:220, ranged:false, range:2, proj:0}, tesseract_spider:{cd:1, kb:200, ranged:false, range:2, proj:0},
+  tesseract_boss:{cd:1.5, kb:300, ranged:true, range:10, proj:160}, cinder_moth:{cd:1.5, kb:140, ranged:false, range:1, proj:0},
+  magma_tick:{cd:1, kb:160, ranged:false, range:1, proj:0}, cinder_matriarch:{cd:2, kb:300, ranged:true, range:12, proj:150},
+  captive:{cd:2, kb:500, ranged:true, range:24, proj:220}
+};
+// Whose DNA each creature was cloned from (STORY.md / R62)
+const DNA_OPTIONS = ["The Bulwark","The Choir","The Tidal Leech","The Echo","None (machine / anomaly)","Itself (an anomalous prisoner)"];
+const DNA = {
+  scav_mite:"The Bulwark", husk_crawler:"The Bulwark", crawler:"The Bulwark", hauler_brute:"The Bulwark", debris_hound:"The Bulwark",
+  spore_walker:"The Choir", vine_lasher:"The Choir", portal_mite:"The Choir", anchor_grub:"The Choir", cinder_moth:"The Choir", magma_tick:"The Choir", cinder_matriarch:"The Choir",
+  glow_eel:"The Tidal Leech", rad_slug:"The Tidal Leech", void_drifter:"The Tidal Leech", void_drifter_boss:"The Tidal Leech",
+  clock_worm:"The Echo", stutterer:"The Echo", folded_one:"The Echo", mimic:"The Echo", tesseract_spider:"The Echo", tesseract_boss:"The Echo",
+  turret_sentinel:"None (machine / anomaly)", gravity_well:"None (machine / anomaly)",
+  bulwark:"Itself (an anomalous prisoner)", choir:"Itself (an anomalous prisoner)", tidal_leech:"Itself (an anomalous prisoner)", echo:"Itself (an anomalous prisoner)", captive:"Itself (an anomalous prisoner)"
+};
+// d = drops: [name, chance %, kind]  (kind: metal | organic | item)
+const C = (id, name, zone, kind, status, hp, dmg, how, col, where, drops, desc) => ({id, name, zone, kind, status, hp, dmg, how, col, where, drops, desc});
+const CARDS = [
+  C("scav_mite","Scav Mite","docking","enemy","built",2,0,"Wanders, flees when you get close. Harmless.","#b8a06a",
+    "Docking Ring · D02 Arrival Hall (×3)", [["Scrap Aluminium",60,"metal"],["Mite Carapace",25,"organic"]],
+    "A palm-sized scavenger that picks at cables. The first thing you learn to hit. It never fights back."),
+  C("husk_crawler","Husk Crawler","docking","enemy","built",4,1,"Crawls, lunges from 3 tiles.","#8a6a3a",
+    "Docking Ring · D03 Maintenance Crawl (×3)", [["Scrap Aluminium",50,"metal"],["Husk Fiber",25,"organic"]],
+    "A dried-out shell dragging itself through maintenance ducts. Still wearing a torn crew patch."),
+  C("crawler","Crawler","cargo","enemy","built",6,1,"Fast, climbs walls.","#6a8a9a",
+    "Cargo Spine · S05 Cold Storage (×3), S06 West Power Relay (×5)", [["Scrap Aluminium",40,"metal"],["Chitin Plate",25,"organic"]],
+    "Quick and many-legged. Its back plating is a scavenged armour panel fused into the flesh."),
+  C("hauler_brute","Hauler Brute","cargo","enemy","built",20,2,"Slow; 0.8 s wind-up charge; stunned if it hits a wall.","#7a4a3a",
+    "Cargo Spine · S03 Loading Dock (×2), S10 East Power Relay (×1)", [["Scrap Aluminium (×2)",100,"metal"],["Hauler Sinew",30,"organic"]],
+    "Once a cargo loader. Now it charges anything that moves. Dodge it into a wall and it knocks itself silly."),
+  C("turret_sentinel","Turret Sentinel","cargo","enemy","built",8,0,"Stationary; fires a large shot every 2 s. Shots go through your portals.","#c04a4a",
+    "Docking Ring · D07 (×1) · Cargo Spine · S06 (×1), S09 Sentinel Nest (×4), S10 (×2)", [["Scrap Aluminium",50,"metal"]],
+    "Station security, still following orders. Send its shots back through a portal."),
+  C("bulwark","The Bulwark","cargo","boss","built",100,2,"Charges, horn spread shot, 3 phases. Weak point on its back.","#a8423a",
+    "Cargo Spine · S13 Bulwark Arena", [["Bulwark Horn",100,"organic"]],
+    "A mutated rhino-shaped hauler with armoured front plating and a glowing weak spot on its back. Crash it into the pillars."),
+  C("spore_walker","Spore Walker","hydroponics","enemy","planned",6,1,"Slow walker that leaves spore clouds.","#8fb84a",
+    "Hydroponics", [["Titanium",20,"metal"],["Spore Sac",25,"organic"]],
+    "A gardener, overgrown from the inside. Puffs of spores trail behind it."),
+  C("vine_lasher","Vine Lasher","hydroponics","enemy","planned",6,1,"Rooted; whips anything in reach.","#4f8a3a",
+    "Hydroponics", [["Vine Tendril",25,"organic"],["Root Knot",15,"organic"]],
+    "Roots punched through the floor plating. It doesn't move. It doesn't need to."),
+  C("portal_mite","Portal Mite","hydroponics","enemy","planned",1,0,"Fast; walks through YOUR portals. Some carry keys.","#d4e07a",
+    "Hydroponics", [["Pollen Bladder",15,"organic"],["Key (some)",100,"item"]],
+    "Tiny and curious. It follows you through your own portals, sometimes carrying something useful."),
+  C("anchor_grub","Anchor Grub","hydroponics","enemy","planned",5,0,"Closes any portal within 4 tiles while alive.","#7a5a8a",
+    "Hydroponics", [["Biolume Gland",20,"organic"]],
+    "A fat, glowing grub that unravels portals near it. Kill it to open the way."),
+  C("choir","The Choir","hydroponics","boss","planned",120,1,"Three bodies in three rooms, one shared life. Heals unless all are hurt.","#5f9a4a",
+    "Hydroponics · the three Choir rooms", [["Choir Node",100,"organic"]],
+    "A hive mind grown across three rooms, singing to itself. Damage in one room is felt in all of them."),
+  C("glow_eel","Glow Eel","reactor","enemy","planned",5,1,"Swims; shocks when close.","#4fd8e0",
+    "Coolant Reactor (flooded rooms)", [["Ceramic",15,"metal"],["Eel Dynamo",25,"organic"],["Gill Frill",20,"organic"]],
+    "A crackling ribbon of light in the coolant. Don't swim near it."),
+  C("rad_slug","Rad-Slug","reactor","enemy","planned",6,1,"Slow; leaves a radiation trail.","#9adf4a",
+    "Coolant Reactor", [["Lead-Tungsten",15,"metal"],["Rad-Slug Mucus",30,"organic"],["Leech Membrane",10,"organic"]],
+    "Bloated and glowing, it oozes a hot green trail across the reactor floor."),
+  C("tidal_leech","The Tidal Leech","reactor","boss","planned",140,2,"Swims in a flooded arena; drain it to beach it.","#2f7f93",
+    "Coolant Reactor · Leech arena", [["Tidal Heart",100,"organic"]],
+    "A huge segmented leech living in the reactor coolant. Drain the arena and it flops helplessly."),
+  C("void_drifter","Void Drifter","hull","enemy","planned",6,1,"Floats in low gravity, drifts at you.","#9ab0d8",
+    "Hull Breach", [["Void Lung",20,"organic"],["Drifter Sail",25,"organic"],["Comet Barnacle",5,"organic"]],
+    "A body that learned to breathe vacuum. It drifts through the breach like a jellyfish."),
+  C("debris_hound","Debris Hound","hull","enemy","planned",8,1,"Fast runner across debris plates.","#7c8a9a",
+    "Hull Breach", [["Meteoric Iron",10,"metal"],["Hound Jaw",25,"organic"],["Frost Sponge",15,"organic"],["Frozen Remora",5,"organic"]],
+    "It runs along drifting hull plates and bites. Its jaw is made of scrap."),
+  C("void_drifter_boss","Void Drifter (mini-boss)","hull","miniboss","planned",60,1,"A huge drifter guarding the debris field.","#b0c4e8",
+    "Hull Breach · debris field", [["Drifter Crest",100,"organic"],["Starfall Aerogel",100,"metal"]],
+    "The largest drifter, crowned with a crest of frozen tissue. It guards the rare metals."),
+  C("clock_worm","Clock-worm","observatory","enemy","planned",6,1,"Slow, ticking; time slows near it.","#c8a8e8",
+    "Observatory", [["Clock-worm Coil",25,"organic"],["Lens Eye",20,"organic"],["Echo Tissue",5,"organic"]],
+    "It ticks like an old watch. Time moves strangely around it."),
+  C("stutterer","Stutterer","observatory","enemy","planned",7,1,"Floats and blinks between positions.","#a07ad0",
+    "Observatory", [["Stutter Gland",15,"organic"]],
+    "It flickers in and out, a few frames behind the rest of the world."),
+  C("gravity_well","Gravity Well","observatory","enemy","planned",null,0,"A floating orb that pulls flings within 5 tiles. Can't be killed.","#ff4fd8",
+    "Observatory", [],
+    "Not alive, exactly. A knot of bent space that curves anything flying past it. Useful for trick shots."),
+  C("echo","The Echo","observatory","boss","planned",100,1,"Replays YOUR moves from 30 seconds ago.","#3ee6ff",
+    "Observatory · Echo Chamber", [["Echo Core",100,"organic"]],
+    "You, thirty seconds ago, and hostile. It fights exactly the way you just fought."),
+  C("folded_one","Folded One","fold","enemy","planned",8,1,"Walks in ways that look wrong.","#c05aa8",
+    "The Fold", [["Strange Matter",10,"metal"],["Graft Nerve",15,"organic"],["Heartworm",10,"organic"]],
+    "A crew member folded through space one too many times. Its limbs bend the wrong way."),
+  C("mimic","Mimic","fold","enemy","planned",6,1,"Looks like a steel panel until you're close.","#aeb9c4",
+    "The Fold", [["Mimic Skin",30,"organic"]],
+    "It looks exactly like portal-able steel, except for one tiny wrong pixel."),
+  C("tesseract_spider","Tesseract Spider","fold","enemy","planned",10,1,"Crawls on every wall of rotating rooms.","#8a3a7a",
+    "The Fold", [["Fold Marrow",15,"organic"]],
+    "It walks on all four walls of the tesseract room at once."),
+  C("tesseract_boss","Tesseract Spider (mini-boss)","fold","miniboss","planned",80,1,"Fights across the tesseract room's rotations.","#a04a90",
+    "The Fold · Tesseract Chamber", [["Tesseract Silk",100,"organic"]],
+    "The mother of the spiders. Every time the room rotates, it's somewhere else."),
+  C("cinder_moth","Cinder Moth","accretion","enemy","planned",3,1,"Swarms toward light.","#ffb04a",
+    "Accretion Face", [["Cinder Wing",25,"organic"],["Moth Dust",25,"organic"]],
+    "Burning moths that dive at anything bright, including your portals."),
+  C("magma_tick","Magma Tick","accretion","enemy","planned",4,1,"Small and fast; sets things on fire.","#e05a2a",
+    "Accretion Face", [["Osmium",10,"metal"],["Magma Tick Blood",25,"organic"],["Scorch Scale",15,"organic"]],
+    "Tiny, hot and everywhere. Its blood ignites on contact."),
+  C("cinder_matriarch","Cinder Matriarch (mini-boss)","accretion","miniboss","planned",90,1,"The moth queen; fills the room with fire.","#ff8a3d",
+    "Accretion Face", [["Ember Gland",100,"organic"]],
+    "The mother of the moths, too bright to look at directly."),
+  C("captive","The Captive","horizon","boss","planned",200,2,"Final boss; the arena depends on your most-picked upgrade column.","#c9a23a",
+    "Event Horizon · the Captive's cage", [],
+    "Whatever the portal-drive experiment pulled out of the black hole. The station was built as its cage.")
+];
+
+/* ---------- state + storage ---------- */
+const $ = id => document.getElementById(id);
+let db = null, assets = null, mode = "none";
+let edits = {};          // id -> {desc, where, drops, photo, photoLocal, dna}
+let customs = {};        // id -> full card made with + NEW CREATURE
+let comments = null;
+let zone = "all", idx = 0;
+const saveTimers = {};
+function setStatus(k, t){ $("sdot").className = "dot " + k; $("stext").textContent = t; }
+function toast(t){ const el = $("toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), 1800); }
+function local(){ try { customs = JSON.parse(localStorage.getItem("bestiary_custom") || "{}"); return JSON.parse(localStorage.getItem("bestiary") || "{}"); } catch(e){ return {}; } }
+function saveLocal(){ try { localStorage.setItem("bestiary", JSON.stringify(edits)); localStorage.setItem("bestiary_custom", JSON.stringify(customs)); return true; } catch(e){ return false; } }
+function allCards(){ return CARDS.concat(Object.values(customs).sort((a,b) => (a.created||"").localeCompare(b.created||""))); }
+function card(id){ const base = CARDS.find(c => c.id === id) || customs[id], e = edits[id] || {};
+  return {...base, desc: e.desc ?? base.desc, where: e.where ?? base.where, drops: e.drops ?? base.drops, dna: e.dna ?? base.dna ?? DNA[id] ?? "", loc: e.loc ?? base.loc ?? ZONE_DESC[base.zone] ?? "", combat: {...(COMBAT[id] || {cd:1, kb:200, ranged:false, range:2, proj:0}), ...(base.combat || {}), ...(e.combat || {})}, photo: e.photo || base.photo || null, photoLocal: e.photoLocal || null}; }
+function list(){ return allCards().filter(c => zone === "all" || c.zone === zone || (zone === "built" && c.status === "built") || (zone === "custom" && c.custom)); }
+
+function queueSave(id){
+  setStatus("busy","Saving…");
+  clearTimeout(saveTimers[id]);
+  saveTimers[id] = setTimeout(async () => {
+    const e = edits[id] || {};
+    const docData = customs[id] ? {...customs[id], ...e, photoLocal: null, updated: new Date().toISOString()} : {desc: e.desc ?? null, where: e.where ?? null, loc: e.loc ?? null, drops: e.drops ?? null, dna: e.dna ?? null, combat: e.combat ?? null, photo: e.photo ?? null, updated: new Date().toISOString()};
+    const path = (customs[id] ? "custom/" : "cards/") + id;
+    if (mode === "db" && db){
+      try { await db.doc(path).set(docData); setStatus("ok","All changes saved"); }
+      catch(err){ if (err && err.code === "unavailable"){ try { await new Promise(r => setTimeout(r, 700)); await db.doc(path).set(docData); setStatus("ok","All changes saved"); return; } catch(_){} } saveLocal(); setStatus("local","Saved on this device only"); }
+    } else { setStatus("local", saveLocal() ? "Saved on this device only" : "Couldn't save"); }
+  }, 700);
+}
+
+/* ---------- rendering ---------- */
+function spriteCanvas(c){
+  const cv = document.createElement("canvas"); cv.width = 24; cv.height = 18; cv.className = "sprite";
+  const g = cv.getContext("2d");
+  const w = c.kind === "enemy" ? 14 : 20, h = c.kind === "enemy" ? 9 : 14, x = (24-w)/2, y = 18-h-2;
+  g.fillStyle = "#050706"; g.fillRect(x-1, y-1, w+2, h+2);
+  g.fillStyle = c.col; g.fillRect(x, y, w, h);
+  g.fillStyle = "rgba(0,0,0,.28)"; g.fillRect(x, y + h*0.62, w, h*0.38);
+  g.fillStyle = c.id === "turret_sentinel" ? "#ff5a4f" : "#10140f"; g.fillRect(x + w*0.65, y + 2, 2, 2);
+  return cv;
+}
+function photoSrc(c){ if (c.photo) return (String(c.photo).startsWith("data:") ? "" : "/_blob/") + c.photo; return c.photoLocal || null; }
+function render(){
+  const items = list(); if (idx >= items.length) idx = Math.max(0, items.length - 1);
+  const deck = $("deck"); deck.innerHTML = "";
+  if (!items.length){ deck.innerHTML = '<p class="hint">Nothing in this zone yet.</p>'; $("count").textContent = "0 / 0"; $("pips").innerHTML = ""; return; }
+  const c = card(items[idx].id), z = ZONES[c.zone];
+  const el = document.createElement("article"); el.className = "card"; el.id = "card";
+  const src = photoSrc(c);
+  el.innerHTML = `
+    <div class="band" style="background:${z.col}"></div>
+    <div class="photo" id="photo" role="button" tabindex="0" aria-label="Add a photo of ${c.name}"></div>
+    <div class="body">
+      <div class="namerow">${c.custom ? '<input class="nameinput" id="cname" aria-label="Creature name">' : '<h2 class="name"></h2>'}
+        <div class="pills"><span class="pill ${c.kind !== "enemy" ? "boss" : ""}">${c.kind === "boss" ? "BOSS" : c.kind === "miniboss" ? "MINI-BOSS" : "ENEMY"}</span>
+        <span class="pill ${c.status}">${c.status === "built" ? "IN THE GAME" : c.custom ? "YOUR IDEA" : "PLANNED"}</span></div></div>
+      ${c.custom ? `<div class="row2"><label class="dna">Zone <select id="czone">${Object.entries(ZONES).map(([k,z]) => `<option value="${k}" ${k===c.zone?"selected":""}>${z.name}</option>`).join("")}</select></label>
+        <label class="dna">Type <select id="ckind"><option value="enemy">Enemy</option><option value="miniboss">Mini-boss</option><option value="boss">Boss</option></select></label>
+        <label class="dna">Health <input class="numinput" id="chp" inputmode="numeric"></label><label class="dna">Damage (hearts) <input class="numinput" id="cdmg" inputmode="numeric"></label></div>
+        <div class="field"><label for="chow">HOW IT BEHAVES</label><textarea id="chow" rows="2" placeholder="Walks, flies, charges, shoots, hides…"></textarea></div>` : ""}
+      <div class="field"><label for="dna">CLONED FROM (WHOSE DNA)</label><select id="dna"></select></div>
+      <div class="stats"><span>Health <b>${c.hp ?? "—"}</b></span><span>Damage <b>${c.dmg ? c.dmg + " ♥" : "none"}</b></span><span>Zone <b>${z.name}</b></span></div>
+      <div class="stats" style="margin-top:-6px"><span id="how"></span></div>
+      <div class="field"><label for="desc">DESCRIPTION</label><textarea id="desc" rows="3" placeholder="What it looks like, how it moves, who it used to be…"></textarea></div>
+      <div class="field"><label for="where">WHERE IT'S FOUND (ZONE + ROOMS)</label><textarea id="where" rows="2" placeholder="Zone and rooms"></textarea></div>
+      <div class="field"><label for="loc">THE LOCATION IN DEPTH</label><textarea id="loc" rows="4" placeholder="What the place looks, sounds and feels like, and where in it this creature lurks"></textarea></div>
+      <div class="field"><label>COMBAT</label><div class="combat" id="combat"></div></div>
+      <div class="field"><label>WHAT IT DROPS</label><ul class="drops" id="drops"></ul></div>
+      <button class="mini" id="adddrop">+ Add a drop</button>
+      <div class="field"><label>EVERYTHING FOUND IN THIS AREA (tap one to add it as a drop)</label><div class="area" id="area"></div>
+        <p class="notes" id="notes"></p></div>
+      <div class="actions"><button class="send" id="send" hidden>Send to Claude</button><span class="notes" id="sendnote"></span>
+        ${c.custom ? '<button class="danger" id="del">Delete creature</button>' : ""}</div>
+    </div>`;
+  if (c.custom){
+    const nm = el.querySelector("#cname"); nm.value = c.name; nm.addEventListener("input", () => { customs[c.id].name = nm.value; queueSave(c.id); });
+    el.querySelector("#czone").addEventListener("change", ev => { customs[c.id].zone = ev.target.value; queueSave(c.id); render(); });
+    const ck = el.querySelector("#ckind"); ck.value = c.kind; ck.addEventListener("change", () => { customs[c.id].kind = ck.value; queueSave(c.id); render(); });
+    const hp = el.querySelector("#chp"); hp.value = c.hp ?? ""; hp.addEventListener("change", () => { customs[c.id].hp = parseInt(hp.value,10) || null; queueSave(c.id); });
+    const dm = el.querySelector("#cdmg"); dm.value = c.dmg ?? ""; dm.addEventListener("change", () => { customs[c.id].dmg = parseInt(dm.value,10) || 0; queueSave(c.id); });
+    const hw = el.querySelector("#chow"); hw.value = c.how || ""; hw.addEventListener("input", () => { customs[c.id].how = hw.value; queueSave(c.id); });
+    const del = el.querySelector("#del"); del.addEventListener("click", async () => {
+      if (!del.dataset.armed){ del.dataset.armed = "1"; del.textContent = "Click again to delete"; setTimeout(() => { if (del.isConnected){ del.textContent = "Delete creature"; delete del.dataset.armed; } }, 2500); return; }
+      const id = c.id; delete customs[id]; delete edits[id]; saveLocal();
+      if (mode === "db" && db){ try { await db.doc("custom/" + id).delete(); } catch(_){} }
+      toast("Creature deleted"); render(); renderChips(); });
+  } else el.querySelector(".name").textContent = c.name;
+  el.querySelector("#how").textContent = c.how || "";
+  const dsel = el.querySelector("#dna");
+  for (const o of ["", ...DNA_OPTIONS]){ const op = document.createElement("option"); op.value = o; op.textContent = o || "Unknown / not decided"; dsel.appendChild(op); }
+  dsel.value = c.dna || "";
+  dsel.addEventListener("change", () => { (edits[c.id] ||= {}).dna = dsel.value; queueSave(c.id); });
+  renderArea(el, c);
+  setupSend(el, c);
+  const ph = el.querySelector("#photo");
+  if (src){ const im = document.createElement("img"); im.src = src; im.alt = c.name; ph.appendChild(im); const r = document.createElement("span"); r.className = "replace"; r.textContent = "Replace photo"; ph.appendChild(r); }
+  else { const a = document.createElement("div"); a.className = "add"; a.appendChild(spriteCanvas(c)); const b = document.createElement("b"); b.textContent = "ADD A PHOTO"; a.appendChild(b); const s = document.createElement("span"); s.textContent = "Tap, or drop an image here: concept art, a sketch, a screenshot"; a.appendChild(s); ph.appendChild(a); }
+  ph.addEventListener("click", () => $("file").click());
+  ph.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " "){ ev.preventDefault(); $("file").click(); } });
+  ph.addEventListener("dragover", ev => { ev.preventDefault(); ph.classList.add("over"); });
+  ph.addEventListener("dragleave", () => ph.classList.remove("over"));
+  ph.addEventListener("drop", ev => { ev.preventDefault(); ph.classList.remove("over"); const f = ev.dataTransfer.files[0]; if (f) addPhoto(f); });
+  const desc = el.querySelector("#desc"), where = el.querySelector("#where");
+  desc.value = c.desc; where.value = c.where;
+  const loc = el.querySelector("#loc"); loc.value = c.loc; loc.addEventListener("input", () => { (edits[c.id] ||= {}).loc = loc.value; queueSave(c.id); });
+  renderCombat(el, c);
+  desc.addEventListener("input", () => { (edits[c.id] ||= {}).desc = desc.value; queueSave(c.id); });
+  where.addEventListener("input", () => { (edits[c.id] ||= {}).where = where.value; queueSave(c.id); });
+  renderDrops(el, c);
+  el.querySelector("#adddrop").addEventListener("click", () => { const d = currentDrops(c.id); d.push(["New drop", 25, "organic"]); setDrops(c.id, d); renderDrops(el, card(c.id)); el.querySelector("#drops li:last-child input")?.focus(); });
+  deck.appendChild(el);
+  attachSwipe(el);
+  $("count").textContent = `${idx + 1} / ${items.length}`;
+  const pips = $("pips"); pips.innerHTML = "";
+  items.forEach((it, i) => { const b = document.createElement("button"); b.className = "pip" + (i === idx ? " cur" : "") + (photoSrc(card(it.id)) ? " has" : ""); b.title = it.name; b.setAttribute("aria-label", it.name); b.addEventListener("click", () => { idx = i; render(); }); pips.appendChild(b); });
+}
+function currentDrops(id){ return JSON.parse(JSON.stringify(card(id).drops)); }
+function setDrops(id, d){ (edits[id] ||= {}).drops = d; queueSave(id); }
+function renderCombat(el, c){
+  const box = el.querySelector("#combat"); box.innerHTML = "";
+  const fields = [["cd","Attack cooldown (s)","0.1"],["kb","Knockback dealt (px/s)","10"],["range","Attack range (tiles)","1"],["proj","Projectile speed (px/s)","10"]];
+  const save = (k, v) => { const e = (edits[c.id] ||= {}); e.combat = {...card(c.id).combat, [k]: v}; queueSave(c.id); };
+  const rl = document.createElement("label"); rl.textContent = "Ranged attack";
+  const sel = document.createElement("select"); sel.innerHTML = '<option value="no">No (melee / contact)</option><option value="yes">Yes (shoots)</option>';
+  sel.value = c.combat.ranged ? "yes" : "no"; sel.addEventListener("change", () => { save("ranged", sel.value === "yes"); renderCombat(el, card(c.id)); });
+  rl.appendChild(sel); box.appendChild(rl);
+  for (const [k, label, step] of fields){
+    if (k === "proj" && !c.combat.ranged) continue;
+    const l = document.createElement("label"); l.textContent = label;
+    const inp = document.createElement("input"); inp.type = "number"; inp.min = "0"; inp.step = step; inp.value = c.combat[k] ?? 0;
+    inp.addEventListener("change", () => save(k, Math.max(0, parseFloat(inp.value) || 0)));
+    l.appendChild(inp); box.appendChild(l);
+  }
+}
+function renderArea(el, c){
+  const box = el.querySelector("#area"); box.innerHTML = ""; const a = AREA[c.zone] || {metals:[],organics:[],notes:0};
+  const have = new Set(c.drops.map(d => d[0].replace(/ \(.*\)$/, "")));
+  const add = (name, kind) => { const b = document.createElement("button"); b.className = "loot " + kind + (have.has(name) ? " have" : ""); b.textContent = name; b.title = have.has(name) ? "Already a drop" : "Add as a drop";
+    b.addEventListener("click", () => { if (have.has(name)) return; const d = currentDrops(c.id); d.push([name, kind === "metal" ? 30 : 20, kind]); setDrops(c.id, d); const fresh = card(c.id); renderDrops(el, fresh); renderArea(el, fresh); });
+    box.appendChild(b); };
+  a.metals.forEach(m => add(m, "metal")); a.organics.forEach(o => add(o, "organic"));
+  if (!a.metals.length && !a.organics.length){ const s = document.createElement("span"); s.className = "notes"; s.textContent = "Nothing to collect here: this is the end."; box.appendChild(s); }
+  el.querySelector("#notes").textContent = `Scientific notes hidden in ${ZONES[c.zone].name}: ${a.notes}. Collect 24 of 32 for the life-pod ending.`;
+}
+function renderDrops(el, c){
+  const ul = el.querySelector("#drops"); ul.innerHTML = "";
+  if (!c.drops.length){ const li = document.createElement("li"); li.style.gridTemplateColumns = "1fr"; li.style.color = "var(--dim)"; li.textContent = "Drops nothing."; ul.appendChild(li); return; }
+  const head = document.createElement("li"); head.className = "head"; head.innerHTML = "<span>ITEM</span><span>CHANCE</span><span></span>"; ul.appendChild(head);
+  c.drops.forEach((d, i) => {
+    const li = document.createElement("li");
+    const a = AREA[c.zone] || {metals:[], organics:[]};
+    const opts = [...a.metals.map(m => [m, "metal"]), ...a.organics.map(o => [o, "organic"])];
+    const name = document.createElement("select"); name.setAttribute("aria-label", "Drop item");
+    const base = d[0];
+    if (!opts.some(o => o[0] === base)) opts.unshift([base, d[2]]);
+    for (const [n, k] of opts){ const op = document.createElement("option"); op.value = n; op.textContent = n + (k === "organic" ? "  · organic" : k === "metal" ? "  · metal" : ""); name.appendChild(op); }
+    const other = document.createElement("option"); other.value = "__other"; other.textContent = "Something else… (type a name)"; name.appendChild(other);
+    name.value = base;
+    const right = document.createElement("span"); right.style.cssText = "display:flex;gap:6px;align-items:center";
+    const kind = document.createElement("button"); kind.className = "kind " + d[2]; kind.textContent = d[2]; kind.title = "Change type";
+    const pct = document.createElement("input"); pct.className = "pct"; pct.inputMode = "numeric"; pct.value = d[1] + "%"; pct.setAttribute("aria-label", "Drop chance");
+    const rm = document.createElement("button"); rm.className = "rm"; rm.textContent = "×"; rm.setAttribute("aria-label", "Remove drop");
+    name.addEventListener("change", () => {
+      const all = currentDrops(c.id);
+      if (name.value === "__other"){ const inp = document.createElement("input"); inp.placeholder = "Item name"; inp.value = all[i][0]; name.replaceWith(inp); inp.focus();
+        inp.addEventListener("change", () => { const a2 = currentDrops(c.id); a2[i][0] = inp.value || a2[i][0]; a2[i][2] = "item"; setDrops(c.id, a2); renderDrops(el, card(c.id)); renderArea(el, card(c.id)); }); return; }
+      const hit = opts.find(o => o[0] === name.value); all[i][0] = name.value; if (hit) all[i][2] = hit[1]; setDrops(c.id, all); renderDrops(el, card(c.id)); renderArea(el, card(c.id)); });
+    pct.addEventListener("change", () => { const v = Math.max(0, Math.min(100, parseInt(pct.value, 10) || 0)); pct.value = v + "%"; const all = currentDrops(c.id); all[i][1] = v; setDrops(c.id, all); });
+    kind.addEventListener("click", () => { const order = ["metal","organic","item"]; const all = currentDrops(c.id); all[i][2] = order[(order.indexOf(all[i][2]) + 1) % 3]; setDrops(c.id, all); renderDrops(el, card(c.id)); });
+    rm.addEventListener("click", () => { const all = currentDrops(c.id); all.splice(i, 1); setDrops(c.id, all); renderDrops(el, card(c.id)); renderArea(el, card(c.id)); });
+    right.appendChild(kind); right.appendChild(pct);
+    li.appendChild(name); li.appendChild(right); li.appendChild(rm); ul.appendChild(li);
+  });
+}
+
+/* ---------- send to Claude ---------- */
+function summary(c){
+  const drops = c.drops.map(d => `${d[0]} ${d[1]}%`).join(", ") || "nothing";
+  return `Bestiary card: ${c.name} (${ZONES[c.zone].name}, ${c.kind}${c.custom ? ", my new creature" : ""}). Cloned from: ${c.dna || "unknown"}. Found: ${c.where}. Drops: ${drops}. Description: ${c.desc}. Combat: cooldown ${c.combat.cd}s, knockback ${c.combat.kb}, ${c.combat.ranged ? `ranged ${c.combat.range} tiles at ${c.combat.proj}px/s` : `melee ${c.combat.range} tiles`}.` .slice(0, 1800);
+}
+async function setupSend(el, c){
+  const btn = el.querySelector("#send"), note = el.querySelector("#sendnote");
+  if (!comments) return;
+  let state = "off"; try { state = await comments.canSendToClaude(); } catch(_){ state = "off"; }
+  btn.hidden = false;
+  if (state !== "available"){ btn.disabled = true; note.textContent = state === "no_session" ? "Open the design chat to send cards to Claude." : state === "writers_only" ? "Only editors can send to Claude." : ""; if (state === "off") btn.hidden = true; return; }
+  btn.addEventListener("click", async () => {
+    btn.disabled = true; note.textContent = "Sending…";
+    try { const anchor = await comments.anchorFor(el); await comments.sendToClaude({anchor, text: summary(card(c.id))}); note.textContent = "Sent to Claude: the reply appears in the comments."; }
+    catch(e){ note.textContent = e && e.code === "rate_limited" ? "Slow down a moment, then try again." : "Couldn't send: open the comments panel and comment instead."; btn.disabled = false; }
+  });
+}
+
+/* ---------- create ---------- */
+$("create").addEventListener("click", () => {
+  const id = "custom_" + Date.now().toString(36);
+  const z = (zone !== "all" && zone !== "built" && zone !== "custom") ? zone : "docking";
+  customs[id] = {id, custom:true, name:"New creature", zone:z, kind:"enemy", status:"idea", hp:4, dmg:1, how:"", col:"#a6e05a", where: ZONES[z].name, loc: ZONE_DESC[z], combat:{cd:1, kb:200, ranged:false, range:2, proj:0}, drops:[], desc:"", dna:"", created:new Date().toISOString()};
+  queueSave(id); renderChips();
+  const items = list(); idx = Math.max(0, items.findIndex(x => x.id === id));
+  if (!items.some(x => x.id === id)){ zone = "custom"; renderChips(); idx = list().findIndex(x => x.id === id); }
+  render(); setTimeout(() => $("cname")?.focus(), 50); toast("New creature: give it a name");
+});
+
+/* ---------- photos ---------- */
+$("file").addEventListener("change", () => { const f = $("file").files[0]; if (f) addPhoto(f); $("file").value = ""; });
+async function shrink(file, max = 1280){
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const s = Math.min(1, max / Math.max(img.width, img.height));
+    const cv = document.createElement("canvas"); cv.width = Math.round(img.width*s); cv.height = Math.round(img.height*s);
+    cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+    return await new Promise(res => cv.toBlob(res, "image/jpeg", 0.86));
+  } finally { URL.revokeObjectURL(url); }
+}
+async function addPhoto(file){
+  if (!file.type.startsWith("image/")){ toast("That isn't an image. Try a JPG or PNG."); return; }
+  const id = list()[idx].id;
+  setStatus("busy","Uploading photo…");
+  try {
+    const blob = await shrink(file);
+    if (assets){
+      const res = await assets.upload(blob, {contentType: "image/jpeg"});
+      (edits[id] ||= {}).photo = res.id; delete edits[id].photoLocal;
+      queueSave(id); render(); toast("Photo added");
+      return;
+    }
+    // No shared storage in this view: keep a small copy on this device.
+    const small = await shrink(file, 640);
+    const dataUrl = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(small); });
+    (edits[id] ||= {}).photoLocal = dataUrl; saveLocal(); render();
+    setStatus("local","Photo saved on this device only"); toast("Photo saved on this device");
+  } catch(e){
+    setStatus("local","Photo didn't upload"); toast(e && e.code === "quota_exceeded" ? "Photo storage is full: remove an old photo first." : "Couldn't add that photo. Try a smaller image.");
+  }
+}
+
+/* ---------- swiping ---------- */
+function go(d){
+  const items = list(); if (!items.length) return;
+  const el = $("card");
+  if (el && !matchMedia("(prefers-reduced-motion: reduce)").matches){ el.style.transform = `translateX(${d > 0 ? -110 : 110}%) rotate(${d > 0 ? -6 : 6}deg)`; el.style.opacity = "0"; }
+  setTimeout(() => { idx = (idx + d + items.length) % items.length; render(); const n = $("card"); if (n){ n.style.transition = "none"; n.style.transform = `translateX(${d > 0 ? 40 : -40}px)`; n.style.opacity = ".4"; requestAnimationFrame(() => { n.style.transition = ""; n.style.transform = ""; n.style.opacity = ""; }); } }, 180);
+}
+function attachSwipe(el){
+  let x0 = null, y0 = 0, dx = 0, locked = null;
+  el.addEventListener("pointerdown", ev => { if (ev.target.closest("textarea,input,button,.photo")) return; x0 = ev.clientX; y0 = ev.clientY; dx = 0; locked = null; });
+  el.addEventListener("pointermove", ev => {
+    if (x0 === null) return;
+    dx = ev.clientX - x0; const dy = ev.clientY - y0;
+    if (locked === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) locked = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+    if (locked !== "x") return;
+    el.setPointerCapture(ev.pointerId); el.classList.add("dragging");
+    el.style.transform = `translateX(${dx}px) rotate(${dx/40}deg)`;
+  });
+  const end = () => { if (x0 === null) return; el.classList.remove("dragging"); if (locked === "x" && Math.abs(dx) > 80) go(dx < 0 ? 1 : -1); else el.style.transform = ""; x0 = null; };
+  el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+}
+$("prev").addEventListener("click", () => go(-1));
+$("next").addEventListener("click", () => go(1));
+window.addEventListener("keydown", ev => { if (ev.target.closest && ev.target.closest("textarea,input")) return; if (ev.key === "ArrowRight") go(1); if (ev.key === "ArrowLeft") go(-1); });
+
+/* ---------- zone chips ---------- */
+function renderChips(){
+  const box = $("chips"); box.innerHTML = "";
+  const mk = (key, label, col) => { const b = document.createElement("button"); b.className = "chip"; b.setAttribute("aria-pressed", zone === key); b.innerHTML = col ? `<i style="background:${col}"></i>` : ""; b.append(label); b.addEventListener("click", () => { zone = key; idx = 0; renderChips(); render(); }); box.appendChild(b); };
+  mk("all", `All (${allCards().length})`);
+  mk("built", `In the game (${CARDS.filter(c => c.status === "built").length})`);
+  const nc = Object.keys(customs).length; if (nc) mk("custom", `Your creatures (${nc})`, "#a6e05a");
+  for (const [k, z] of Object.entries(ZONES)){ const n = allCards().filter(c => c.zone === k).length; if (n) mk(k, `${z.name} (${n})`, z.col); }
+}
+
+/* ---------- boot ---------- */
+edits = local();
+renderChips(); render();
+(async () => {
+  let ready = false;
+  const t = setTimeout(() => { if (!ready){ mode = "local"; setStatus("local","Saved on this device only"); } }, 10500);
+  try { if (window.claude && window.claude.use){ [db, assets, comments] = await Promise.all([window.claude.use("db"), window.claude.use("assets"), window.claude.use("comments")]); } } catch(e){}
+  if (comments) render();
+  ready = true; clearTimeout(t);
+  if (!db){ mode = "local"; setStatus("local","Saved on this device only"); return; }
+  mode = "db"; setStatus("busy","Loading…");
+  db.collection("cards").onSnapshot(snap => {
+    for (const d of snap.docs){ if (!d.exists) continue; const v = d.data(), cur = edits[d.id] || {};
+      edits[d.id] = {...cur, ...(v.desc != null ? {desc:v.desc} : {}), ...(v.where != null ? {where:v.where} : {}), ...(v.drops != null ? {drops:v.drops} : {}), ...(v.dna != null ? {dna:v.dna} : {}), ...(v.loc != null ? {loc:v.loc} : {}), ...(v.combat != null ? {combat:v.combat} : {}), ...(v.photo ? {photo:v.photo} : {})}; }
+    const active = document.activeElement; if (!(active && active.closest && active.closest("#card textarea, #card input"))) render();
+    setStatus("ok", assets ? "All changes saved" : "Saved (photos: view only)");
+  }, err => setStatus("local","Sync paused: " + err.code));
+  db.collection("custom").onSnapshot(snap => {
+    let changed = false;
+    for (const d of snap.docs){ if (!d.exists) continue; const v = d.data(); if (!customs[d.id] || customs[d.id].updated !== v.updated){ customs[d.id] = {...v, id:d.id, custom:true}; changed = true; } }
+    if (changed){ renderChips(); const active = document.activeElement; if (!(active && active.closest && active.closest("#card textarea, #card input, #card select"))) render(); }
+  }, () => {});
+})();
+})();
+</script>
+
+</body></html>

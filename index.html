@@ -92,8 +92,10 @@
     sending = false; bar();
   }
 
+  var firstLoad = new Promise(function(res){ var iv = setInterval(function(){ if (loaded){ clearInterval(iv); res(); } }, 100); });
   var db = {
     doc: function(path){ return {
+      get: async function(){ await firstLoad; var s = path.split("/"), d = view(s[0])[s[1]]; return {id: s[1], exists: !!d, data: function(){ return d; }}; },
       set: async function(d){ var p = pending(); p.docs[path] = JSON.parse(JSON.stringify(d)); savePending(p); },
       delete: async function(){ var p = pending(); p.docs[path] = null; savePending(p); } }; },
     collection: function(c){ return { onSnapshot: function(cb){ listeners[c] = cb; if (loaded) emit(c); return function(){ delete listeners[c]; }; } }; }
@@ -145,7 +147,20 @@
 
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", bar) : bar();
   loadKey(); poll();
-  window.claude = { use: async function(n){ return n === "db" ? db : n === "comments" ? comments : null; } };
+  // Photos (Bestiary): no file storage on GitHub, so a photo becomes a small JPEG kept inside the entry.
+  var assets = { upload: async function(blob){
+    var url = URL.createObjectURL(blob);
+    try {
+      var img = await new Promise(function(res, rej){ var i = new Image(); i.onload = function(){ res(i); }; i.onerror = rej; i.src = url; });
+      for (var max = 420, q = 0.8; ; max = Math.round(max * 0.8), q = Math.max(0.5, q - 0.08)){
+        var s = Math.min(1, max / Math.max(img.width, img.height)), cv = document.createElement("canvas");
+        cv.width = Math.round(img.width * s); cv.height = Math.round(img.height * s); cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+        var du = cv.toDataURL("image/jpeg", q);
+        if (du.length < 30000 || max < 120) return {id: du};
+      }
+    } finally { URL.revokeObjectURL(url); }
+  } };
+  window.claude = { use: async function(n){ return n === "db" ? db : n === "comments" ? comments : n === "assets" ? assets : null; } };
 })();
 </script>
 </head><body>
@@ -270,7 +285,7 @@ const METALS = [{"id": "scrap_aluminium", "name": "Scrap Aluminium"}, {"id": "ti
 const UPGRADES = [{"id": "kinetic_edge", "pedestal": 0, "column": "offensive", "type": "passive", "name": "Kinetic Edge", "desc": "anything exiting a portal deals impact damage based on its speed (you, crates, debris)", "desc_plus": "double damage, and every impact releases a small shockwave that hits nearby enemies"}, {"id": "long_throw", "pedestal": 0, "column": "transport", "type": "passive", "name": "Long Throw", "desc": "portal range +50%, and portals place instantly (no travel time)", "desc_plus": "also +10% momentum through every portal, and portals can be shot through thin grates"}, {"id": "anchor_field", "pedestal": 0, "column": "defensive", "type": "passive", "name": "Anchor Field", "desc": "each portal gives off a small bubble of \"normal space\" where hazard drain stops", "desc_plus": "the bubble also regenerates 1 heart every 15s while you're inside it, and its edge stops small projectiles"}, {"id": "guillotine_close", "pedestal": 1, "column": "offensive", "type": "active", "name": "Guillotine Close", "desc": "snap a portal shut while something is halfway through and it gets sliced", "desc_plus": "also cuts incoming projectiles and beams in half mid-portal, and sliced pieces fly out the other portal as projectiles"}, {"id": "blink_link", "pedestal": 1, "column": "transport", "type": "active", "name": "Blink Link", "desc": "instantly swap your position with your last portal", "desc_plus": "blinking keeps your current momentum (blink mid-fling without losing speed), and you get 2 charges"}, {"id": "aperture_guard", "pedestal": 1, "column": "defensive", "type": "active", "name": "Aperture Guard", "desc": "hold a portal in front of you as a shield; whatever hits it comes out the other portal", "desc_plus": "returned projectiles do ×2 damage and slightly home in, and the shield can also catch charging enemies and throw them out the other portal"}, {"id": "resonance_shot", "pedestal": 2, "column": "offensive", "type": "passive", "name": "Resonance Shot", "desc": "shots fired through a portal deal ×2 damage", "desc_plus": "×3 damage, shots pierce, and each extra portal the shot passes through stacks more damage (portal-loop \"railgun\")"}, {"id": "third_aperture", "pedestal": 2, "column": "transport", "type": "active", "name": "Third Aperture", "desc": "a temporary third portal, so you can chain A to B to C", "desc_plus": "the third portal is permanent, and you can switch which two are linked"}, {"id": "spore_filter", "pedestal": 2, "column": "defensive", "type": "passive", "name": "Spore Filter", "desc": "portals filter out gas and spores and let clean air through", "desc_plus": "the straight line between your two portals becomes a clean corridor with no hazard drain, and you can release captured gas as a toxic burst"}, {"id": "pressure_jet", "pedestal": 3, "column": "offensive", "type": "active", "name": "Pressure Jet", "desc": "a portal on a fluid surface fires a high-pressure beam out the other end", "desc_plus": "works with any fluid, each with its own effect: lava burns, coolant freezes enemies solid, steam blinds"}, {"id": "surface_skim", "pedestal": 3, "column": "transport", "type": "passive", "name": "Surface Skim", "desc": "portals can go on liquid surfaces and moving objects", "desc_plus": "portals can stick to enemies and bosses; enter your other portal and you burst out of the enemy, dealing damage"}, {"id": "airlock_seal", "pedestal": 3, "column": "defensive", "type": "passive", "name": "Airlock Seal", "desc": "portals can block fluids, so you can drain or flood rooms", "desc_plus": "also controls air, so you can depressurise a room and suck enemies out through a hull breach"}, {"id": "momentum_round", "pedestal": 4, "column": "offensive", "type": "active", "name": "Momentum Round", "desc": "fire your stored speed out of the portal gun as a projectile", "desc_plus": "splits into 3, and you can store up to 3 flings' worth of speed"}, {"id": "delay_portal", "pedestal": 4, "column": "transport", "type": "passive", "name": "Delay Portal", "desc": "things wait inside the portal for a few seconds before coming out", "desc_plus": "set the delay per portal, and things that waited come out at ×2 speed (charge up a fling)"}, {"id": "mirror_plate", "pedestal": 4, "column": "defensive", "type": "active", "name": "Mirror Plate", "desc": "a portal that bounces things back instead of transporting them", "desc_plus": "reflections double the incoming speed and damage, and you can aim the bounce angle"}];
 const ZONES = [["docking","Docking Ring"],["cargo","Cargo Spine"],["hydroponics","Hydroponics"],["reactor","Coolant Reactor"],["hull","Hull Breach"],["observatory","Observatory"],["fold","The Fold"],["accretion","Accretion Face"],["horizon","Event Horizon"]];
 const CREATURES = ["Scav Mite","Husk Crawler","Crawler","Hauler Brute","Turret Sentinel","The Bulwark","Spore Walker","Vine Lasher","Portal Mite","Anchor Grub","The Choir","Glow Eel","Rad-Slug","The Tidal Leech","Void Drifter","Debris Hound","Void Drifter (mini-boss)","Clock-worm","Stutterer","Gravity Well","The Echo","Folded One","Mimic","Tesseract Spider","Tesseract Spider (mini-boss)","Cinder Moth","Magma Tick","Cinder Matriarch (mini-boss)","The Captive","A new creature (name it in the skill)"];
-const LINKS = { lab:"https://claude.ai/artifact/WtSY75EJzMTc7R8ftDFPW3", bestiary:"https://claude.ai/artifact/XibL4vvBRgkyfDHRGNqFQu", game:"https://claude.ai/artifact/6DjaDH6m2XsfdzCFw7Ns9f" };
+const LINKS = { lab:"room_lab.html", bestiary:"bestiary.html", game:"game/play.html" };
 const zoneOpts = ZONES.map(z => z[1]);
 
 /* ============ the creative roles ============ */
@@ -569,7 +584,7 @@ async function setupSend(btn, note, textFn, anchorEl){
   if (st !== "available"){ btn.disabled = true; note.textContent = st === "no_session" ? "Open the design chat to send to Claude, or tell it \"read my Studio\" later." : st === "writers_only" ? "Only editors can send to Claude." : "Tell the design chat \"read my Studio\" to share this."; return; }
   btn.addEventListener("click", async () => {
     btn.disabled = true; note.textContent = "Sending…";
-    try { const anchor = await comments.anchorFor(anchorEl); await comments.sendToClaude({anchor, text: textFn().slice(0, 3800)}); note.textContent = "Added. Press Send to team at the bottom to deliver it."; }
+    try { const anchor = await comments.anchorFor(anchorEl); await comments.sendToClaude({anchor, text: textFn().slice(0, 3800)}); note.textContent = "Added. It goes to the team with your next save."; }
     catch(e){ note.textContent = e && e.code === "rate_limited" ? "Slow down a moment, then try again." : "Couldn't send. Tell the design chat \"read my Studio\" instead."; }
     btn.disabled = false;
   });
