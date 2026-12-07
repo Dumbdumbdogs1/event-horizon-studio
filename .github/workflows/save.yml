@@ -1,5 +1,10 @@
 name: Apply Studio saves
+# Saves arrive as comments on the locked "Studio save log" issue (no emails: your own comments
+# don't notify you, and this workflow never replies). The old one-issue-per-save path still works
+# for visitors without the PIN.
 on:
+  issue_comment:
+    types: [created]
   issues:
     types: [opened, labeled]
 permissions:
@@ -10,7 +15,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   save:
-    if: contains(github.event.issue.body, 'studio-save') || startsWith(github.event.issue.title, 'Studio save')
+    if: >-
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, 'studio-save')) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, 'studio-save') || startsWith(github.event.issue.title, 'Studio save')) && !startsWith(github.event.issue.title, 'Studio save log'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,16 +30,24 @@ jobs:
           git config user.name "studio-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/studio.json
-          git commit -m "Studio save from #${{ github.event.issue.number }} by ${{ github.event.issue.user.login }}"
-          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 3; done
-      - name: Reply
+          git commit -q -m "Studio save (${{ github.event_name }}) by ${{ github.actor }}"
+          for i in 1 2 3 4 5; do git pull --rebase -q && git push -q && break; sleep 3; done
+      - name: Mark the comment (a reaction sends no email)
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ steps.apply.outputs.result }}
+        run: |
+          c=$([ "$R" = "applied" ] && echo "+1" || echo "confused")
+          gh api -X POST "repos/${{ github.repository }}/issues/comments/${{ github.event.comment.id }}/reactions" -f content="$c" >/dev/null
+      - name: Handle a one-off save issue
+        if: github.event_name == 'issues'
         env:
           GH_TOKEN: ${{ github.token }}
           N: ${{ github.event.issue.number }}
           R: ${{ steps.apply.outputs.result }}
         run: |
           if [ "$R" = "applied" ]; then
-            gh issue comment "$N" -b "Saved to the Studio. Everyone sees it within a couple of minutes."
             gh issue close "$N"
           elif [ "$R" = "needs-approval" ]; then
             gh label create needs-approval -c FBCA04 2>/dev/null || true

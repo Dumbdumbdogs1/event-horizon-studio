@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script>window.EH_REPO = "Dumbdumbdogs1/event-horizon-studio";</script>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script>window.EH_REPO = "Dumbdumbdogs1/event-horizon-studio"; window.EH_SAVE_ISSUE = 127;</script>
 <script>
 /* GitHub-only adapter for the Studio (no server).
    Read:  data/studio.json from the repo (GitHub API, falls back to the Pages copy), polled every 2 min
@@ -83,8 +83,12 @@
   function setStatusText(t){ var s = document.getElementById("stext"); if (s) s.textContent = t; }
 
   function who(){ return ls("studio_me") || ""; }
-  function schedule(){ clearTimeout(timer); if (saveKey) timer = setTimeout(autoSend, 6000); }
-  async function autoSend(){
+  // Batch saves: wait for a 20 s pause in typing, and send at most once a minute (fewer GitHub runs).
+  var lastSend = 0;
+  function schedule(){ clearTimeout(timer); if (saveKey) timer = setTimeout(autoSend, Math.max(20000, lastSend + 60000 - Date.now())); }
+  window.addEventListener("pagehide", function(){ if (saveKey) autoSend(true); });
+  document.addEventListener("visibilitychange", function(){ if (document.hidden && saveKey) autoSend(true); });
+  async function autoSend(leaving){
     if (sending || !saveKey) return;
     var p = pending(), now = Date.now(), changes = [], keys = [];
     for (var k in p.docs){ var sig = JSON.stringify(p.docs[k]), s = p.sent[k];
@@ -101,9 +105,12 @@
     sending = true; bar();
     var payload = {v: 1, by: who(), changes: changes, outbox: ob.map(function(o){ return {key: o.key, at: o.at, text: o.text, by: who()}; })};
     var body = "<!-- studio-save -->\nSaved from the Event Horizon Studio" + (who() ? " by " + who() : "") + ".\n\n```json\n" + JSON.stringify(payload, null, 1) + "\n```\n";
+    lastSend = now;
     try {
-      var r = await fetch(API + "/issues", {method: "POST", headers: {Authorization: "Bearer " + saveKey, Accept: "application/vnd.github+json", "Content-Type": "application/json"},
-        body: JSON.stringify({title: "Studio save: " + (changes.length + ob.length) + " change(s)" + (who() ? " by " + who() : ""), body: body})});
+      // a comment on the one locked save-log issue: GitHub sends no email for your own comments
+      var r = await fetch(API + "/issues/" + window.EH_SAVE_ISSUE + "/comments", {method: "POST", keepalive: !!leaving && body.length < 60000,
+        headers: {Authorization: "Bearer " + saveKey, Accept: "application/vnd.github+json", "Content-Type": "application/json"},
+        body: JSON.stringify({body: body})});
       if (r.status === 401 || r.status === 403){ lastErr = "The save key has expired or was removed. Tell the design chat."; throw 0; }
       if (!r.ok){ lastErr = "GitHub refused the save (" + r.status + "). Will retry."; throw 0; }
       p = pending(); keys.forEach(function(x){ p.sent[x[0]] = {sig: x[1], at: now}; });
@@ -153,7 +160,12 @@
       : showPin ? c + " saved on this device only. Enter the team PIN to share them."
       : showSend ? c + " saved on this device only. Not shared yet."
       : sending ? "Saving " + c + "…"
+      : unsent(p) ? c + " waiting. Saves automatically within a minute."
       : c + " sent. Live for everyone in about a minute.";
+  }
+  function unsent(p){
+    for (var k in p.docs){ var s = p.sent[k]; if (!s || s.sig !== JSON.stringify(p.docs[k])) return true; }
+    return p.outbox.some(function(o){ return !o.sentAt; });
   }
   async function manualSend(){   // fallback when the site has no save key
     var p = pending(), changes = [];

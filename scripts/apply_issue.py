@@ -15,11 +15,17 @@ DATA = "data/studio.json"
 def main():
     ev = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8"))
     issue = ev["issue"]
-    body = issue.get("body") or ""
-    if "studio-save" not in body and not issue.get("title", "").startswith("Studio save"):
-        return print("not-a-save")
-    labels = {l["name"] for l in issue.get("labels", [])}
-    if issue.get("author_association") not in TRUSTED and "approved" not in labels:
+    if "comment" in ev:                      # a save posted to the save-log issue
+        c = ev["comment"]
+        body, author, assoc, labels = c.get("body") or "", c["user"]["login"], c.get("author_association"), set()
+        if "studio-save" not in body:
+            return print("not-a-save")
+    else:                                    # a one-off save issue
+        body, author, assoc = issue.get("body") or "", issue["user"]["login"], issue.get("author_association")
+        labels = {l["name"] for l in issue.get("labels", [])}
+        if "studio-save" not in body and not issue.get("title", "").startswith("Studio save"):
+            return print("not-a-save")
+    if assoc not in TRUSTED and "approved" not in labels:
         return print("needs-approval")
     m = re.search(r"```json\s*(\{.*\})\s*```", body, re.S) or re.search(r"(\{.*\})", body, re.S)
     if not m:
@@ -50,7 +56,7 @@ def main():
     for o in p.get("outbox", [])[:50]:
         if isinstance(o, dict) and o.get("text"):
             ob.append({"key": str(o.get("key", ""))[:40], "at": str(o.get("at", ""))[:40], "by": str(o.get("by", ""))[:80],
-                       "text": str(o["text"])[:4000], "issue": issue["number"], "user": issue["user"]["login"]})
+                       "text": str(o["text"])[:4000], "issue": issue["number"], "user": author})
             n += 1
     if not n:
         return print("invalid:nothing to apply")
