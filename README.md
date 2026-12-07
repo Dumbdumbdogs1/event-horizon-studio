@@ -5,7 +5,7 @@ the player's skill tree, creature skills, new materials, upgrades, lore and the 
 
 **Open it:** https://dumbdumbdogs1.github.io/event-horizon-studio/
 
-Also on this site: the [Room Lab](https://dumbdumbdogs1.github.io/event-horizon-studio/room_lab.html),
+Also on this site: [the whole game as dot points](https://dumbdumbdogs1.github.io/event-horizon-studio/overview.html), the [Room Lab](https://dumbdumbdogs1.github.io/event-horizon-studio/room_lab.html),
 the [Station Bestiary](https://dumbdumbdogs1.github.io/event-horizon-studio/bestiary.html) and
 [the game itself](https://dumbdumbdogs1.github.io/event-horizon-studio/game/play.html). They all save to the same place.
 
