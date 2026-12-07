@@ -47,7 +47,18 @@
    "where": null
   }
  },
- "ideas": {},
+ "ideas": {
+  "mxct8cwheerp": {
+   "by": "Lucas",
+   "category": "Story",
+   "created": "2026-12-07T05:08:40.145Z",
+   "id": "mxct8cwheerp",
+   "priority": "Must have",
+   "text": "The game opens ",
+   "title": "Main story",
+   "updated": "2026-12-07T05:08:59.444Z"
+  }
+ },
  "journal": {
   "bulwark_horn": {
    "by": "Lucas",
